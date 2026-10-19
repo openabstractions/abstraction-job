@@ -24,10 +24,7 @@ specification, drawn from this page, the implementations and the scenarios.
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `JOB-A1` is declared once, in bold brackets before its
 title, at the head of the rule it names. A conformance scenario cites it on
@@ -64,6 +61,7 @@ The letters are this module's, on this page and on `SPEC.md` alike:
 | U | a lost answer: a store call whose outcome is unknown (`SPEC.md`) |
 | B | backoff and retry (`SPEC.md`) |
 | E | error and outcome |
+| Y | relations: parents, dependencies, groups and sets |
 
 `A` (admission), `E` (error and outcome) and `X` (extension) are reserved
 with one meaning in every contract (S12). `X` is unused here. The encoding
@@ -352,6 +350,13 @@ lower-case letter, then up to 63 lower-case letters, digits, `.`, `-` or
 `_`) is decided on `abstraction.job/acceptance@1` alone. A first-use
 question for submission names the kind's resource.
 
+`operator@1` refuses a binding whose peer or subject is an OA box (identity
+ID-O1) as `forbidden`, whatever rule names its box or its app: a box sees and
+cancels its own work alone (box admission ruling of 2026-11-23, §3). The
+provider links a result (`LinkResult`) for no caller in any container.
+Tests: `TestAContainedCallerGetsNoLink`,
+`TestBoxedCallerIsNeverAJobOperator`, serve
+`TestBoxedCallerIsRefusedEveryOperatorVerb`.
 **[JOB-A14] The job rights actions are closed.** `resource_actions` MUST name
 exactly `acceptance.submit`, `acceptance.cancel` and `inventory.read`. They
 are the job capability's own, and a runtime registers them into its rights
@@ -380,21 +385,29 @@ reported today except `card`:
 
 | Family | Registered by | Words | Holds the job until |
 |---|---|---|---|
+| `intent` | abstraction-job JOB-A21 | `intent:paused` | a caller records `run` intent again |
 | `network` | abstraction-download DL-N5, DL-N8 | `network:metered`; `network:unavailable` | an unmetered network answers; a network cost source answers |
-| `card` | abstraction-resource RES-L8 | `card:held_by:<program>` | the named program releases the card; registered, and relayed into `waiting` once abstraction-resource's Not built section decides its surface |
+| `pool` | abstraction-download DL-R60 | `pool:ahead`, `pool:interactive`, `pool:disk`, `pool:shared` | the download's runner gives it a slot, or the same bytes' transfer ends; the count of downloads ahead is the person's, under abstraction-download DL-O2 |
+| `server` | abstraction-download DL-R60 | `server:limit`; `server:wait:<unix seconds>` | one of the host's connections frees; the time the host's Retry-After named |
+| `backoff` | abstraction-download DL-R60 | `backoff:retry:<unix seconds>` | the next try after a failure |
+| `card` | abstraction-resource RES-L8 | `card:held_by:another-app`; `card:held_by:<program>` | the program holding the card releases it; a provider reads the caller's word from `leases@1.ObservePending` to relay it into `waiting` |
 | `queue`, `queued` | abstraction-inference INF-G6 | `queue:<n>`; `queued` | the engine starts the job |
+| `model` | abstraction-inference INF-G6 | `model:loading` | the engine reports measured generation progress |
 | `host` | abstraction-inference INF-G9, INF-G10 | `host:busy`, `host:unavailable`, `host:unbound`, `host:replaced:replanned`, `host:gone:replanned` | the job's server takes it |
 | `activating` | abstraction-inference INF-A5 | `activating:<name>` | the on-demand provider has started |
 | `upstream` | abstraction-inference INF-G7 | `upstream:uncertain`, `upstream:unavailable` | the provider answers |
 | `service` | abstraction-inference INF-G9 | `service:stopped` | a runtime claims the job again |
 | `admission`, `caller`, `cancel`, `ceiling`, `credential`, `output`, `provider`, `rights` | abstraction-inference | `<family>:unavailable` | what the family names answers at a later sweep |
 
-Planned families (TD80) are `awake` (abstraction-resource), `power` and
-`backoff` (abstraction-download), and `gated:awaiting_access`
+Planned families (TD80) are `awake` (abstraction-resource), `power`
+(abstraction-download), and `gated:awaiting_access`
 (abstraction-credentials); no provider reports them yet. A family joins the
 table in the change that first registers or reports it.
 
 A client that tells a person in a sentence why a job waits prints
+`model:loading` as "Loading the model." It prints
+`card:held_by:another-app` as "Waiting for another app to free the
+graphics card. OpenAbstractions shows which.", any other
 `card:held_by:<program>` as "Waiting for the graphics card: held by
 <program>.", every other word as "Waiting.", and asks nothing
 (`testdata/waiting-sentences.json`). The OpenCode adopter and ComfyUI's card
@@ -477,7 +490,10 @@ digest as before. File attributes belong to the file and are shared by both
 names: OA never sets the read-only attribute on a linked file, which would
 block the provider's removal of its own name when its retention ends, and
 the folder that holds the caller's name protects it by its ACL. The download kind's result file is `results/<operation
-id>` under its root, or a migrated job's contained sink.
+id>` under its root, or a migrated job's contained sink. A host may be told
+of each name the provider made, after the link stands
+(`Provider.SetResultLinked`, Go); OA's runtime records it in its model
+catalogue (abstraction-provider-kit INF-MP16, "Names of one file").
 
 **[JOB-A18] Accepted work lives only while its submitter's rule does.**
 JOB-A13 decides Submit once. A provider configured with a standing decision
@@ -544,6 +560,89 @@ idempotency: a completed operation, a cancelled one and a failure of the
 work itself replay, and nothing runs again. JOB-A7's explicit attempts are
 unchanged. Migrated legacy work is not run again this way.
 
+**[JOB-A20] A submission carries the extensions its kind declares.**
+`SubmissionWithExtensions.extensions`, carried by `SubmitWithExtensions`, and
+`SetMember.extensions`, carried by `SubmitSet`, are optional maps from a
+record extension name to one JSON value. `Submission` keeps its published
+shape. Each name is one the kind's provider declares settable at submission
+(`ExtensionDeclarer` in the Go provider); the `download` kind declares
+`abstraction.download/schedule@1` (download DL-R52). `SubmitWithExtensions`
+decides as Submit does: its identity, equality, journal and receipt are
+Submit's, and a Submit and a `SubmitWithExtensions` of one identity are one
+request. Submit is `SubmitWithExtensions` with no extensions. A request MUST
+carry at most 8 extensions, each name 1 to 128 bytes of UTF-8 with no
+control character and each value at most 1024 bytes encoded. The IDL declares
+the count and the name bounds: a frame outside them is refused by the decoder
+with the error `bad_value` before the method runs, and the generated writers
+refuse to send one. The IDL cannot bound a JSON value: a value over 1024
+bytes reaches `SubmitWithExtensions` and SubmitSet, which return `invalid`,
+as for a bad label (JOB-A12). A caller of the provider in process gets
+`invalid` for every bound. In each case the provider journals, accepts and
+seals nothing for that call. The provider MUST keep only the names the kind
+declares and drop every other with one log line naming the dropped names. A
+name of this layer's own (`abstraction.job/...`, such as `parent@1`,
+`after@1` and `group@1`) MUST never be kept, whatever a kind declares:
+relations come from a set's members (JOB-Y1 to JOB-Y5). At acceptance the
+provider MUST copy each kept name into the operation record's `extensions`,
+name it in `content`, and never mark it `critical`. The provider stores the
+extensions once, at acceptance, in the journal beside the label. They sit
+outside JOB-A2 equality and the JOB-M1 immutable fields, as the label does: a
+duplicate whose extensions differ returns the original receipt, and the
+kind's runner may later rewrite its own extension under its lease. The job
+layer carries names and JSON and reads neither; the kind decides their
+meaning, and a value the kind cannot read takes the kind's default. A
+provider that predates this rule answers `SubmitWithExtensions` with
+`unknown_method` and journals nothing. The SDKs then call Submit once with
+the same submission and identity, and the kind reads its defaults. Every
+provider with SubmitSet reads `SetMember.extensions`, since both ship in
+0.9.0. Ruled in `decisions/RULINGS-2026-11-23-downloads-d2-amend.md` §1. Held
+by `go/acceptanceprovider/extensions_test.go`,
+`go/acceptanceprovider/extensions_bounds_test.go`, the Go, Python, Rust and C++
+SDK tests, and download `go/serve/submit_class_test.go`.
+
+**[JOB-A21] The operator pauses and resumes a unit.**
+`abstraction.job/operator@1` serves `PauseOperation` and `ResumeOperation`.
+Each takes an operation id under `CancelOperation`'s id rules and records the
+job's existing Intent: `pause` or `run`. The rule
+`abstraction.job/acceptance.cancel` on `abstraction.job/acceptance@1` decides
+both on every call, before any record is read, with no cached permit
+(JOB-A13). A refused call answers alike for a held and an absent id. With no
+configured decision both are `forbidden`, and a decision that cannot be
+obtained is `unavailable` and records nothing. JOB-A14's catalogue keeps its
+three actions.
+
+- Both reach what Cancel reaches (JOB-Y9): the named operation, its
+  unfinished descendants, and for a group member the group's unfinished
+  members with theirs. They stay within the unit (JOB-Y8).
+- The provider records intent only on an operation whose kind's provider
+  declares that it honours pause (`PauseHonourer` in the Go provider).
+  JOB-I10 fails a job whose owner cannot pause, and an operator's pause
+  leaves such a job running. In 0.9.0 `download` alone declares it.
+- When every reached operation is terminal, the answer is
+  `already_terminal`. When a reached unfinished operation carries `cancel`
+  intent, it keeps it, the answer is `cancel_requested` and nothing is
+  recorded. When no reached unfinished operation's kind declares pause, the
+  answer is `unsupported` and nothing is recorded. Otherwise the answer is
+  `requested`. Pausing a paused unit and resuming a running one answer
+  `requested` and change no record.
+- The provider writes each intent only while the record still holds the
+  intent it read, so an intent recorded meanwhile, a cancel above all, is
+  never overwritten.
+- The intent names the caller's scope as its author, as CancelOperation's
+  does.
+- A malformed id is `invalid` and an id the provider does not hold is
+  `unknown`.
+
+A live job with `pause` intent reports the waiting word `intent:paused`
+ahead of any word its kind or its relations report (JOB-A15). A complete
+group member waiting for its group's commit keeps `group:staged`. The word
+names no caller. A provider that predates this rule answers both methods with
+`unknown_method`. Ruled in `decisions/RULINGS-2026-11-23-downloads-page.md`
+§2. Held by: `TestPauseAndResumeKeepToPausableKinds`,
+`TestPauseAndResumeAreDecidedBeforeAnyRead`, abstraction-facade
+`TestPauseAndResumeReachTheUnit` and
+`TestPauseAndResumeAreDecidedByTheCancelRule`.
+
 Deprecated job store records and calls keep their existing semantics.
 
 ## The deprecated job store and managed ownership
@@ -573,8 +672,12 @@ unjournaled records.
 store has used in `Features`. `abstraction.job/journal-attempts@1` marks
 journals for retry attempts (JOB-A7). `abstraction.job/journal-result-lost@1`
 marks journals that record a lost result (JOB-A10).
+`abstraction.job/journal-result-linked@1` marks journals that record a result
+`LinkResult` gave another name (JOB-A17); temporary collection removes only
+such a result, once no other name is left.
 `abstraction.job/journal-labels@1` marks journals that store a display label
-(JOB-A12). The provider writes a feature into the header atomically and
+(JOB-A12). `abstraction.job/journal-extensions@1` marks journals that store
+submission extensions (JOB-A20). The provider writes a feature into the header atomically and
 durably before the first journal that needs it, and never removes one.
 Journals for original requests and results that were never lost, without a
 label, use no feature; their bytes match providers that predate features.
@@ -583,7 +686,8 @@ feature they do not support, naming it and matching ErrIncompatibleStorage,
 before they create directories, locks or journals. A provider released
 before features refuses the `Features` field itself in the same check. A
 runtime downgrade fails its storage preflight by name, after the first
-retry, recorded loss or stored label, and leaves the store unchanged.
+retry, recorded loss, recorded link or stored label, and leaves the store
+unchanged.
 
 An installation may keep the explicitly selected deprecated provider
 available while new submissions use a separate managed service root.
@@ -851,6 +955,33 @@ and joins the read and its watcher, leaving accepted work and cancellation inten
 unchanged. Existing `ObserveWork` remains the one-shot read. A facade client
 maps `unknown_method` to `unsupported`, without a polling
 fallback. `watch.Follow` owns fresh-snapshot restart after gap and presenter close.
+
+**[JOB-N3] Following a job's state.** `OperationControl.FollowJob` on
+`abstraction.job/operations@1` follows JOB-N2's rules with a narrower change:
+its cursor binds the operation's state, lease owner and error, and progress
+alone or a change of a descendant is no change. A `FollowWork` cursor given to
+`FollowJob`, or the reverse, answers `changed` at once with a snapshot and a
+cursor of the method called. A caller that waits for a job
+to end, or for its pause or cancel to take hold, follows it with
+`FollowJob`. An earlier operations@1 provider answers `unknown_method`, which a
+facade client maps to `unsupported` (ruling 49.8).
+
+**[JOB-N4] Observing an inventory.** `JobInventory.ObserveInventory` on
+`abstraction.job/inventory@1` and `JobOperator.ObserveAccountInventory` on
+`abstraction.job/operator@1` answer `InventoryObservation`: an outcome and a
+cursor, and no records. An empty `after` answers `changed` at once with the
+current cursor. Given a cursor, the method waits up to `wait_ms` for a change
+the lists it invalidates would answer differently, and answers `changed` with
+a new cursor or `unchanged` with the same one. `ObserveInventory` invalidates
+`ListWork` for the caller's own acceptance scope under `ListWork`'s
+authorization. `ObserveAccountInventory` invalidates `ListAccountWork` and
+`ListAccountUnits` under `abstraction.job/inventory.read`, decided before any
+record is read. Both wake on the job store's change events and the provider's
+own group and journal changes, and recheck authorization after every read
+and wake. A cursor of another provider instance or another caller reads `gap`;
+the caller restarts with an empty `after`. `wait_ms` is 0..30 000 and `after`
+at most 256 bytes; another value reads `invalid`. An earlier provider answers
+`unknown_method` (architect ruling 2026-11-27).
 
 ## Awake for exactly as long as a lease
 
@@ -1288,6 +1419,9 @@ The names are normative, and this is the whole list:
 | `abstraction.job/terminal@1` | the rule that a terminal record refuses its own holder's update, release and intent (JOB-D6) | whenever `state` is terminal |
 | `abstraction.job/recall@1` | `lease.recall`, and the rules that a renew stops at `until`, that the holder cannot acquire again, and that the lapse is the eviction (JOB-D9) | whenever `lease.recall` is present |
 | `abstraction.job/envelope@1` | `envelope`, and the rule that it is written once and never moved by a lease holder (JOB-V5) | whenever `envelope` is present |
+| `abstraction.job/parent@1` | the extension of that name: the parent's operation id (JOB-Y1) | not marked by the provider that writes it (JOB-Y1) |
+| `abstraction.job/after@1` | the extension of that name: the jobs this one waits for, and the rule that it waits (JOB-Y3) | whenever present (JOB-Y3) |
+| `abstraction.job/group@1` | the extension of that name: the member's group, and the rule that it commits as one (JOB-Y5) | whenever present (JOB-Y5) |
 | an extension key | that extension's value | only if its writer says so |
 
 **[JOB-D6] A content name may name a rule.** `abstraction.job/terminal@1`
@@ -1567,6 +1701,160 @@ will not hand over a file until you call `Complete()`. Collapsing the two
 states leaves no way to express *"the service finished this while ComfyUI
 was closed"*, which is the case this is built for.
 
+## Relations: parents, dependencies and groups
+
+The architect's ruling of 2026-11-22, section 4
+(`decisions/RULINGS-2026-11-22-0.9.0-packages-downloads-jobs.md`),
+adds three relations between jobs and three methods. `job.thrift` gains no
+field: each relation is a name in `content` with its data under the same key
+in `extensions`. `acceptance.thrift` gains `SubmitSet` on
+`abstraction.job/acceptance@1`, `Children` and `Tree` on
+`abstraction.job/operations@1`, and the failure cause `dependency`, under
+CONV-V1. A provider that predates them answers `unknown_method`.
+
+**[JOB-Y1] A child names its parent.** `abstraction.job/parent@1` carries
+`{"id": "<operation id>"}`. It is never critical. A child is a complete job,
+and a reader that ignores the name MAY run it alone. The parent's record
+lists no children; a query finds them. Held by: `TestTreeRelationsRoundTripAndOlderReadersRefuse`.
+
+**[JOB-Y2] A set is admitted whole.** `SubmitSet` admits every member or
+none. Each member is decided as `Submit` of its own kind, keeps its own
+request identity and receipt, and is observed, cancelled and read as any
+other job. A provider MUST write the set's write-ahead journal before any
+member journal and MUST complete every member from it after a crash. A
+replay of the same members with the same arguments and relations returns the
+original receipts; any other use of a member's identity is `key_conflict`.
+A member names another member as `member:N`, counted from one. Held by:
+`TestSubmitSetAdmitsEveryMemberOrNone`,
+`TestSetRecoversAfterCrashBetweenJournalAndMembers`.
+
+**[JOB-Y3] A dependency holds a job until it ends.**
+`abstraction.job/after@1` carries `{"after": [ids], "on": "complete"}`, and
+`on` is `complete` (the default, then omitted) or `terminal`. It is critical:
+a reader that does not know it MUST refuse the record. The provider MUST
+neither offer nor let anyone claim a job whose dependencies have not ended
+as `on` requires, and observation reports it waiting `dependency`. With
+`complete`, a failed or cancelled dependency fails the job with cause
+`dependency`. Cycles and unknown ids are refused at submit. Held by:
+`TestDependenciesGateAndFail`, `TestSubmitSetRefusesCyclesUnknownAndForeignOperations`.
+
+**[JOB-Y4] Relations are bounded.** A set has 1 to 64 members, a job names
+at most 64 dependencies, and `Tree` returns at most 256 nodes.
+
+**[JOB-Y5] A group succeeds or fails as one visible effect.**
+`abstraction.job/group@1` carries `{"id": "<group id>"}` and is critical on
+every member. A member stages its output: a download proves its bytes into
+the provider's store and publishes nothing. Until its group commits, a
+complete member reads `running`, waiting `group:staged`, and its result reads
+`not_ready`. The group record moves `open` to `committing` once every
+member is complete, runs each member's idempotent publish and records it,
+then moves to `committed`; recovery re-drives `committing` to the end. A
+member that fails or is cancelled ends the group `failed`: the other members
+are cancelled, a complete member reads `failed` with cause `dependency`, and
+its bytes stay in the store for a later resume. No listing shows part of a
+group as complete. Held by: `TestGroupStagesUntilEveryMemberCompletesThenCommitsOnce`,
+`TestGroupFailsTogether`, `TestFourFileModelSetResumesAfterRestartAndCommitsOnce`.
+
+**[JOB-Y6] Children are listed by query.** `Children` lists the direct
+children of the caller's own operation, 64 per page, ordered by operation id.
+Following a parent with `FollowWork` follows its subtree. Held by:
+`TestParentChildrenTreeAndCascadingCancel`.
+
+**[JOB-Y7] Progress rolls up on read.** `Tree` returns the operation and its
+descendants, depth first. Its progress sums done and total when every node
+knows its total, and otherwise counts complete nodes against all nodes. No
+record is rewritten for a roll-up. Held by:
+`TestParentChildrenTreeAndCascadingCancel`.
+
+**[JOB-Y8] Relations stay within one caller.** Every member is submitted
+under the submitter's own attribution. A parent or dependency that names
+another caller's operation is `forbidden`, and a group forms only from one
+set. Children and Tree list only the caller's own operations. Held by:
+`TestSubmitSetRefusesCyclesUnknownAndForeignOperations`.
+
+**[JOB-Y9] Cancellation follows the relations.** Cancelling a parent
+cancels every non-terminal descendant, deepest first, and the cancel right
+on the parent covers them. Cancelling a group member cancels the group.
+Cancelling a complete member of a group that is still open fails the group
+and answers `requested`; once the group is committing it commits, and the
+cancel answers `already_terminal`. A
+child's failure leaves its parent running unless they share a group. A
+cancelled parent takes no new child. Held by:
+`TestParentChildrenTreeAndCascadingCancel`, `TestGroupFailsTogether`,
+`TestCancellingParentLeavesNoRunningChild`.
+
+## Units of work
+
+The architect's ruling of 2026-11-23
+(`decisions/RULINGS-2026-11-23-job-groups-visibility.md`)
+adds `ListAccountUnits` and `ReadAccountUnit` to
+`abstraction.job/operator@1`, the records `WorkUnit` and `WorkUnitPage`, and
+`JobSet.label`, under CONV-V1. `OperationSnapshot` and `job.thrift` are
+unchanged. A provider that predates them answers `unknown_method`.
+
+**[JOB-Y10] The account lists units of work.** A unit is an operation with
+no parent and no group, with its descendants; or the parentless members of
+one group, with theirs. An operation with a parent belongs to its root's
+unit, and an operation whose parent the provider no longer holds is a root.
+JOB-Y8 keeps every unit within one caller.
+
+- **head** is the root's operation id, or for a group unit the member with
+  the lowest operation id. `CancelOperation(head)` cancels the whole unit
+  (JOB-Y9). A grouped member whose parent lies outside its set belongs to
+  that parent's unit; cancelling either unit then cancels the group through
+  JOB-Y9, which reaches the other unit of the same caller.
+- **state** is the root's. A group unit reads its group record: `committed`
+  reads `complete`; `failed` reads `cancelled` when a member carries
+  cancellation intent a caller recorded, and `failed` otherwise; `open` and
+  `committing` read `running` once any member has left `pending`, and
+  `pending` before that.
+- **progress** is the JOB-Y7 roll-up over the unit's nodes. **operations**
+  counts them, at most 256, depth first; **complete** is false when the unit
+  holds more.
+- **cancellation_requested**, **label**, **waiting** and **failure** are the
+  root's. A group unit's cancellation is any member's intent; its label is
+  the set's (JOB-Y11), or the head's when the set gave none; its waiting word
+  is that of the first unfinished member by operation id whose word is not
+  `group:staged`; and a failed group unit's failure is the first member's
+  whose cause is not `dependency`.
+- A unit and a unit's tree name no subject, program, scope or provider path.
+
+`ListAccountUnits` lists every caller scope's units, each once at its head,
+under `ListAccountWork`'s limit, session, replay and gap rules. Its cursor
+binds the caller and this listing; it never continues `ListWork` or
+`ListAccountWork`, and theirs never continue it. Each call reads at most 256
+records: a scanned journal counts one, and a reported unit counts each of its
+nodes. A page ends at a unit boundary, and its first unit is always reported.
+`ReadAccountUnit` takes any operation id of a unit, under `CancelOperation`'s
+id rules, and returns the unit's nodes depth first as a `WorkTree`; in a group
+unit the members are depth 0 in operation id order, each followed by its
+descendants. A malformed id is `invalid`; an id the provider does not hold is
+`unknown`. No method takes a group id.
+
+The rule `abstraction.job/inventory.read` on `abstraction.job/acceptance@1`
+decides both methods on every call, before any record is read, with no
+cached permit (JOB-A13). With no configured decision both are `forbidden`,
+and a decision that cannot be obtained is `unavailable`; a refused
+`ReadAccountUnit` answers alike for a held and an absent id. Held by:
+`TestListAccountUnitsFoldsGroupsAndChildren`,
+`TestReadAccountUnitReturnsGroupMembersAtDepthZero`,
+`TestGroupUnitStateFollowsTheGroupRecord`,
+`TestAccountUnitReadsAreDecidedPerCall`,
+`TestListAccountUnitsKeepsItsBudget`,
+`TestCancellingAUnitHeadLeavesNothingRunning`,
+`TestAPIReadReachesAccountUnitsUnderInventoryRead`.
+
+**[JOB-Y11] A set's label names its group.** `JobSet.label` is display text
+for a group under JOB-A12's limits. The wire bounds it at 256 bytes, and a
+label outside JOB-A12's limits makes `SubmitSet` `invalid`; either way
+nothing is journaled. The provider stores it once, in the set
+journal and the group record, under the storage feature
+`abstraction.job/set-labels@1`. It is outside JOB-Y2 replay equality: a
+replay with another label returns the original receipts and keeps the stored
+label. A set without a group drops its label with one log line. The label is
+never a rights resource, a decision never receives it, and logs name the
+group id. Held by: `TestSetLabelIsOutsideReplayEquality`.
+
 ## Outcomes
 
 The acceptance services answer with an outcome word on every call:
@@ -1578,7 +1866,7 @@ The acceptance services answer with an outcome word on every call:
 | Submit, Reconcile | `unknown` | No evidence either way; reconcile again (JOB-A4, JOB-A5). |
 | Submit, Reconcile | `key_conflict` | The key was accepted with different arguments (JOB-A2, JOB-A7). |
 | Submit, Reconcile | `forbidden` | An evaluated authorization refusal, the executor's rights refusal at admission among them (JOB-A16). |
-| Submit, Reconcile | `invalid` | Invalid input, an ineligible attempt (JOB-A7), a bad label (JOB-A12) or an executor's other refusal (JOB-A16). |
+| Submit, SubmitWithExtensions, Reconcile | `invalid` | Invalid input, an ineligible attempt (JOB-A7), a bad label (JOB-A12), extensions outside their bounds (JOB-A20) or an executor's other refusal (JOB-A16). |
 | Submit, Reconcile | `unavailable` | A policy decision could not be obtained; nothing recorded (JOB-A9). |
 | Cancel | `requested` | Cancellation intent recorded; effects may still finish (JOB-A6). |
 | Cancel | `already_terminal`, `unknown`, `forbidden`, `unsupported` | Distinct refusals (JOB-A6). |
@@ -1586,6 +1874,7 @@ The acceptance services answer with an outcome word on every call:
 | Observe | `observed`, `unknown`, `forbidden`, `invalid`, `definitely_not_accepted`, `unavailable` | Only `observed` carries a snapshot (JOB-A9, JOB-A10). |
 | ReadResult | `data`, `not_ready`, `unavailable`, `unsupported`, `unknown`, `forbidden`, `invalid` | Only `data` carries a chunk (JOB-A10, JOB-A11). |
 | List, `ListAccountWork` | `page`, `gap`, `forbidden`, `invalid`, `unavailable` | Only `page` carries snapshots (JOB-A13). |
+| `PauseOperation`, `ResumeOperation` | `requested`, `already_terminal`, `cancel_requested`, `unsupported`, `unknown`, `forbidden`, `invalid`, `unavailable` | Only `requested` may record intent (JOB-A21). |
 
 The job store's calls answer `ok` or one of `not_found`, `lease_held`,
 `stale_epoch`, `lease_expired`, `terminal`, `unknown_schema`, `invalid` and
@@ -1687,6 +1976,7 @@ QUIC interop matrix.
 | what | bound | rule |
 | --- | --- | --- |
 | display label | 1 to 256 bytes of UTF-8 on one line, after trimming | JOB-A12 |
+| submission extensions | 8, each name 1 to 128 bytes, each value at most 1024 bytes encoded | JOB-A20 |
 | waiting word | 1 to 64 bytes of `[a-z0-9_.:-]` | JOB-A15 |
 | schema identifier | at most 128 bytes | JOB-V1 |
 | bare action name | at most 64 bytes | JOB-V2 |
@@ -1783,11 +2073,15 @@ QUIC interop matrix.
   deprecated job store and managed ownership).
 - **Store removal in Train E (0.12.0).** `modelget` and serve's host-registration
   and rollback consumers first move to `acceptance@2`/`operations@2` in Train D.
-  Download's runner and NAS consumers (`runner.go`, `delegator.go`, `nas/nas.go`
-  and `deploy/nas/mkimage`) first move to `runner@1` and the DL-K3 delegate in
-  Train E. Store remains available while those replacements are pending.
+  Download's runner consumers (`runner.go`, `delegator.go`) first move to
+  `runner@1` and the DL-K3 delegate in Train E. Store remains available while those replacements are pending.
 - **An extension's own envelope** (JOB-V3): actions an extension defines for
   itself.
 - **A record written from two machines** (Where the files are): the lock is
   one machine's, and no protocol exists.
 - **A kill during a real multi-gigabyte transfer**: no test has made one.
+- **Compensation jobs and cross-machine groups** (JOB-Y5): after 0.9.0, as
+  the ruling of 2026-11-22 section 4 schedules them.
+- **Relations across programs by rights** (JOB-Y8): the ruling lets another
+  program's rights allow attaching a child or joining a group; this version
+  refuses every cross-program relation, and no rights action names it yet.

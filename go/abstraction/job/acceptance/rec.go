@@ -6,6 +6,14 @@ import "time"
 
 import "runtime/debug"
 
+import "log/slog"
+
+import "context"
+
+import "crypto/rand"
+
+import "encoding/base64"
+
 type Raw = string
 
 func escByte(out []byte, c byte) []byte {
@@ -431,6 +439,108 @@ func (v CancellationOutcome) Known() bool {
 	return ok
 }
 
+// DependencyOn is a closed vocabulary. Its numeric values are private implementation
+// tags; String and ParseDependencyOn preserve the exact wire words.
+type DependencyOn uint32
+
+const (
+	DependencyOnComplete DependencyOn = 1
+	DependencyOnTerminal DependencyOn = 2
+)
+
+// String returns v's exact wire word, or the empty string for an invalid value.
+func (v DependencyOn) String() string {
+	word, _ := v.WireName()
+	return word
+}
+
+// WireName returns v's exact wire word and whether v names a member.
+func (v DependencyOn) WireName() (string, bool) {
+	switch v {
+	case DependencyOnComplete:
+		return "complete", true
+	case DependencyOnTerminal:
+		return "terminal", true
+	}
+	return "", false
+}
+
+// ParseDependencyOn returns the member named by an exact wire word.
+func ParseDependencyOn(word string) (DependencyOn, bool) {
+	switch word {
+	case "complete":
+		return DependencyOnComplete, true
+	case "terminal":
+		return DependencyOnTerminal, true
+	}
+	return DependencyOn(0), false
+}
+
+// MarshalText preserves the member's exact wire word for standard text users,
+// including JSON object keys. Invalid and zero values are refused.
+func (v DependencyOn) MarshalText() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return []byte(word), nil
+}
+
+// UnmarshalText accepts an exact wire word and refuses unknown text.
+func (v *DependencyOn) UnmarshalText(text []byte) error {
+	word, ok := ParseDependencyOn(string(text))
+	if !ok {
+		return &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	*v = word
+	return nil
+}
+
+// MarshalJSON keeps closed vocabularies as JSON strings rather than their
+// private numeric implementation tags.
+func (v DependencyOn) MarshalJSON() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return esc(nil, word), nil
+}
+
+// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
+// unknown strings are refused by the same codec rules as generated records.
+func (v *DependencyOn) UnmarshalJSON(data []byte) error {
+	r := reader{buf: data}
+	r.ws()
+	word, err := r.str()
+	if err != nil {
+		return err
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		return r.refuse("trailing_bytes")
+	}
+	parsed, ok := ParseDependencyOn(word)
+	if !ok {
+		return r.refuse("bad_enum")
+	}
+	*v = parsed
+	return nil
+}
+
+// DependencyOnValues returns every member of DependencyOn in declaration order, in a new slice.
+func DependencyOnValues() []DependencyOn {
+	return []DependencyOn{DependencyOnComplete, DependencyOnTerminal}
+}
+
+// IsKnown reports whether v is a declared member of DependencyOn.
+func (v DependencyOn) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of DependencyOn.
+func (v DependencyOn) Known() bool {
+	_, ok := v.WireName()
+	return ok
+}
+
 // WorkState is a closed vocabulary. Its numeric values are private implementation
 // tags; String and ParseWorkState preserve the exact wire words.
 type WorkState uint32
@@ -677,11 +787,12 @@ const (
 	FailureCauseTransport      FailureCause = "transport"
 	FailureCauseResultLost     FailureCause = "result_lost"
 	FailureCauseCredential     FailureCause = "credential"
+	FailureCauseDependency     FailureCause = "dependency"
 )
 
 // FailureCauseValues returns every member of FailureCause in declaration order, in a new slice.
 func FailureCauseValues() []FailureCause {
-	return []FailureCause{FailureCauseOther, FailureCauseDigestMismatch, FailureCauseOversize, FailureCauseShortTransfer, FailureCauseUnauthorized, FailureCauseNotFound, FailureCauseRefused, FailureCauseServerError, FailureCauseTransport, FailureCauseResultLost, FailureCauseCredential}
+	return []FailureCause{FailureCauseOther, FailureCauseDigestMismatch, FailureCauseOversize, FailureCauseShortTransfer, FailureCauseUnauthorized, FailureCauseNotFound, FailureCauseRefused, FailureCauseServerError, FailureCauseTransport, FailureCauseResultLost, FailureCauseCredential, FailureCauseDependency}
 }
 
 // IsKnown reports whether v is a declared member of FailureCause.
@@ -690,7 +801,7 @@ func (v FailureCause) IsKnown() bool { return v.Known() }
 // Known reports whether v is a member of FailureCause.
 func (v FailureCause) Known() bool {
 	switch v {
-	case FailureCauseOther, FailureCauseDigestMismatch, FailureCauseOversize, FailureCauseShortTransfer, FailureCauseUnauthorized, FailureCauseNotFound, FailureCauseRefused, FailureCauseServerError, FailureCauseTransport, FailureCauseResultLost, FailureCauseCredential:
+	case FailureCauseOther, FailureCauseDigestMismatch, FailureCauseOversize, FailureCauseShortTransfer, FailureCauseUnauthorized, FailureCauseNotFound, FailureCauseRefused, FailureCauseServerError, FailureCauseTransport, FailureCauseResultLost, FailureCauseCredential, FailureCauseDependency:
 		return true
 	}
 	return false
@@ -1443,6 +1554,128 @@ func (v InventoryOutcome) Known() bool {
 	return ok
 }
 
+// InventoryObservationOutcome is a closed vocabulary. Its numeric values are private implementation
+// tags; String and ParseInventoryObservationOutcome preserve the exact wire words.
+type InventoryObservationOutcome uint32
+
+const (
+	InventoryObservationOutcomeChanged     InventoryObservationOutcome = 1
+	InventoryObservationOutcomeUnchanged   InventoryObservationOutcome = 2
+	InventoryObservationOutcomeGap         InventoryObservationOutcome = 3
+	InventoryObservationOutcomeForbidden   InventoryObservationOutcome = 4
+	InventoryObservationOutcomeUnavailable InventoryObservationOutcome = 5
+	InventoryObservationOutcomeInvalid     InventoryObservationOutcome = 6
+)
+
+// String returns v's exact wire word, or the empty string for an invalid value.
+func (v InventoryObservationOutcome) String() string {
+	word, _ := v.WireName()
+	return word
+}
+
+// WireName returns v's exact wire word and whether v names a member.
+func (v InventoryObservationOutcome) WireName() (string, bool) {
+	switch v {
+	case InventoryObservationOutcomeChanged:
+		return "changed", true
+	case InventoryObservationOutcomeUnchanged:
+		return "unchanged", true
+	case InventoryObservationOutcomeGap:
+		return "gap", true
+	case InventoryObservationOutcomeForbidden:
+		return "forbidden", true
+	case InventoryObservationOutcomeUnavailable:
+		return "unavailable", true
+	case InventoryObservationOutcomeInvalid:
+		return "invalid", true
+	}
+	return "", false
+}
+
+// ParseInventoryObservationOutcome returns the member named by an exact wire word.
+func ParseInventoryObservationOutcome(word string) (InventoryObservationOutcome, bool) {
+	switch word {
+	case "changed":
+		return InventoryObservationOutcomeChanged, true
+	case "unchanged":
+		return InventoryObservationOutcomeUnchanged, true
+	case "gap":
+		return InventoryObservationOutcomeGap, true
+	case "forbidden":
+		return InventoryObservationOutcomeForbidden, true
+	case "unavailable":
+		return InventoryObservationOutcomeUnavailable, true
+	case "invalid":
+		return InventoryObservationOutcomeInvalid, true
+	}
+	return InventoryObservationOutcome(0), false
+}
+
+// MarshalText preserves the member's exact wire word for standard text users,
+// including JSON object keys. Invalid and zero values are refused.
+func (v InventoryObservationOutcome) MarshalText() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return []byte(word), nil
+}
+
+// UnmarshalText accepts an exact wire word and refuses unknown text.
+func (v *InventoryObservationOutcome) UnmarshalText(text []byte) error {
+	word, ok := ParseInventoryObservationOutcome(string(text))
+	if !ok {
+		return &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	*v = word
+	return nil
+}
+
+// MarshalJSON keeps closed vocabularies as JSON strings rather than their
+// private numeric implementation tags.
+func (v InventoryObservationOutcome) MarshalJSON() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return esc(nil, word), nil
+}
+
+// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
+// unknown strings are refused by the same codec rules as generated records.
+func (v *InventoryObservationOutcome) UnmarshalJSON(data []byte) error {
+	r := reader{buf: data}
+	r.ws()
+	word, err := r.str()
+	if err != nil {
+		return err
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		return r.refuse("trailing_bytes")
+	}
+	parsed, ok := ParseInventoryObservationOutcome(word)
+	if !ok {
+		return r.refuse("bad_enum")
+	}
+	*v = parsed
+	return nil
+}
+
+// InventoryObservationOutcomeValues returns every member of InventoryObservationOutcome in declaration order, in a new slice.
+func InventoryObservationOutcomeValues() []InventoryObservationOutcome {
+	return []InventoryObservationOutcome{InventoryObservationOutcomeChanged, InventoryObservationOutcomeUnchanged, InventoryObservationOutcomeGap, InventoryObservationOutcomeForbidden, InventoryObservationOutcomeUnavailable, InventoryObservationOutcomeInvalid}
+}
+
+// IsKnown reports whether v is a declared member of InventoryObservationOutcome.
+func (v InventoryObservationOutcome) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of InventoryObservationOutcome.
+func (v InventoryObservationOutcome) Known() bool {
+	_, ok := v.WireName()
+	return ok
+}
+
 // OperatorCancellationOutcome is a closed vocabulary. Its numeric values are private implementation
 // tags; String and ParseOperatorCancellationOutcome preserve the exact wire words.
 type OperatorCancellationOutcome uint32
@@ -1565,6 +1798,138 @@ func (v OperatorCancellationOutcome) Known() bool {
 	return ok
 }
 
+// OperatorIntentOutcome is a closed vocabulary. Its numeric values are private implementation
+// tags; String and ParseOperatorIntentOutcome preserve the exact wire words.
+type OperatorIntentOutcome uint32
+
+const (
+	OperatorIntentOutcomeRequested       OperatorIntentOutcome = 1
+	OperatorIntentOutcomeAlreadyTerminal OperatorIntentOutcome = 2
+	OperatorIntentOutcomeCancelRequested OperatorIntentOutcome = 3
+	OperatorIntentOutcomeUnsupported     OperatorIntentOutcome = 4
+	OperatorIntentOutcomeUnknown         OperatorIntentOutcome = 5
+	OperatorIntentOutcomeForbidden       OperatorIntentOutcome = 6
+	OperatorIntentOutcomeInvalid         OperatorIntentOutcome = 7
+	OperatorIntentOutcomeUnavailable     OperatorIntentOutcome = 8
+)
+
+// String returns v's exact wire word, or the empty string for an invalid value.
+func (v OperatorIntentOutcome) String() string {
+	word, _ := v.WireName()
+	return word
+}
+
+// WireName returns v's exact wire word and whether v names a member.
+func (v OperatorIntentOutcome) WireName() (string, bool) {
+	switch v {
+	case OperatorIntentOutcomeRequested:
+		return "requested", true
+	case OperatorIntentOutcomeAlreadyTerminal:
+		return "already_terminal", true
+	case OperatorIntentOutcomeCancelRequested:
+		return "cancel_requested", true
+	case OperatorIntentOutcomeUnsupported:
+		return "unsupported", true
+	case OperatorIntentOutcomeUnknown:
+		return "unknown", true
+	case OperatorIntentOutcomeForbidden:
+		return "forbidden", true
+	case OperatorIntentOutcomeInvalid:
+		return "invalid", true
+	case OperatorIntentOutcomeUnavailable:
+		return "unavailable", true
+	}
+	return "", false
+}
+
+// ParseOperatorIntentOutcome returns the member named by an exact wire word.
+func ParseOperatorIntentOutcome(word string) (OperatorIntentOutcome, bool) {
+	switch word {
+	case "requested":
+		return OperatorIntentOutcomeRequested, true
+	case "already_terminal":
+		return OperatorIntentOutcomeAlreadyTerminal, true
+	case "cancel_requested":
+		return OperatorIntentOutcomeCancelRequested, true
+	case "unsupported":
+		return OperatorIntentOutcomeUnsupported, true
+	case "unknown":
+		return OperatorIntentOutcomeUnknown, true
+	case "forbidden":
+		return OperatorIntentOutcomeForbidden, true
+	case "invalid":
+		return OperatorIntentOutcomeInvalid, true
+	case "unavailable":
+		return OperatorIntentOutcomeUnavailable, true
+	}
+	return OperatorIntentOutcome(0), false
+}
+
+// MarshalText preserves the member's exact wire word for standard text users,
+// including JSON object keys. Invalid and zero values are refused.
+func (v OperatorIntentOutcome) MarshalText() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return []byte(word), nil
+}
+
+// UnmarshalText accepts an exact wire word and refuses unknown text.
+func (v *OperatorIntentOutcome) UnmarshalText(text []byte) error {
+	word, ok := ParseOperatorIntentOutcome(string(text))
+	if !ok {
+		return &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	*v = word
+	return nil
+}
+
+// MarshalJSON keeps closed vocabularies as JSON strings rather than their
+// private numeric implementation tags.
+func (v OperatorIntentOutcome) MarshalJSON() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return esc(nil, word), nil
+}
+
+// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
+// unknown strings are refused by the same codec rules as generated records.
+func (v *OperatorIntentOutcome) UnmarshalJSON(data []byte) error {
+	r := reader{buf: data}
+	r.ws()
+	word, err := r.str()
+	if err != nil {
+		return err
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		return r.refuse("trailing_bytes")
+	}
+	parsed, ok := ParseOperatorIntentOutcome(word)
+	if !ok {
+		return r.refuse("bad_enum")
+	}
+	*v = parsed
+	return nil
+}
+
+// OperatorIntentOutcomeValues returns every member of OperatorIntentOutcome in declaration order, in a new slice.
+func OperatorIntentOutcomeValues() []OperatorIntentOutcome {
+	return []OperatorIntentOutcome{OperatorIntentOutcomeRequested, OperatorIntentOutcomeAlreadyTerminal, OperatorIntentOutcomeCancelRequested, OperatorIntentOutcomeUnsupported, OperatorIntentOutcomeUnknown, OperatorIntentOutcomeForbidden, OperatorIntentOutcomeInvalid, OperatorIntentOutcomeUnavailable}
+}
+
+// IsKnown reports whether v is a declared member of OperatorIntentOutcome.
+func (v OperatorIntentOutcome) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of OperatorIntentOutcome.
+func (v OperatorIntentOutcome) Known() bool {
+	_, ok := v.WireName()
+	return ok
+}
+
 // ServiceErrorCode is an open vocabulary: a reader keeps a word it has never heard, so
 // a value may be none of the constants below. ServiceErrorCode(word) and string(v)
 // convert between the raw word and the vocabulary.
@@ -1577,12 +1942,13 @@ const (
 	ServiceErrorCodeUnknownService ServiceErrorCode = "unknown_service"
 	ServiceErrorCodeUnknownMethod  ServiceErrorCode = "unknown_method"
 	ServiceErrorCodeWrongMode      ServiceErrorCode = "wrong_mode"
+	ServiceErrorCodeInternal       ServiceErrorCode = "internal"
 	ServiceErrorCodeForbidden      ServiceErrorCode = "forbidden"
 )
 
 // ServiceErrorCodeValues returns every member of ServiceErrorCode in declaration order, in a new slice.
 func ServiceErrorCodeValues() []ServiceErrorCode {
-	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeForbidden}
+	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal, ServiceErrorCodeForbidden}
 }
 
 // IsKnown reports whether v is a declared member of ServiceErrorCode.
@@ -1591,7 +1957,7 @@ func (v ServiceErrorCode) IsKnown() bool { return v.Known() }
 // Known reports whether v is a member of ServiceErrorCode.
 func (v ServiceErrorCode) Known() bool {
 	switch v {
-	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeForbidden:
+	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal, ServiceErrorCodeForbidden:
 		return true
 	}
 	return false
@@ -2209,6 +2575,14 @@ type Submission struct {
 	Label              string
 }
 
+// A submission with the record extensions its kind declares settable at
+// submission, each value at most 1024 bytes encoded. Extensions are outside
+// equality and fixed at acceptance (JOB-A20).
+type SubmissionWithExtensions struct {
+	Submission Submission
+	Extensions map[string]Raw
+}
+
 // [Receipt](https://openabstractions.github.io/reference.html#concept-job.acceptance-receipt):
 // recoverable acceptance evidence. Retention is a minimum duration from
 // original acceptance, never renewed by replay. Expiry does not end work,
@@ -2252,6 +2626,42 @@ type HistoryWindow struct {
 // obtained; the request may be repeated.
 type CancellationResult struct {
 	Outcome CancellationOutcome
+}
+
+// One submission of a set. Parent names the one operation this member is a
+// child of; each entry of after names an operation this member waits for. A
+// reference is an accepted operation id of the same caller scope, or member:N
+// for the set's Nth member, counted from one. On is complete, the default, or
+// terminal: with complete a failed or cancelled dependency fails this member
+// with cause dependency (JOB-Y3).
+type SetMember struct {
+	Submission Submission
+	Parent     string
+	After      []string
+	On         DependencyOn
+	Extensions map[string]Raw
+}
+
+// Group true makes every member one group: members succeed or fail together,
+// and each member's output stays staged until every member is complete
+// (JOB-Y5). Label is the group's display text, 1 to 256 UTF-8 bytes after
+// trimming on one line; an empty label is absent, and an invalid one makes
+// SubmitSet invalid. It is stored once at acceptance and is outside replay
+// equality; a set without a group drops it (JOB-Y11).
+type JobSet struct {
+	Members []SetMember
+	Group   bool
+	Label   string
+}
+
+// Accepted carries one receipt per member, in member order, and the group id
+// when the set formed a group; every other outcome carries no receipt and
+// admitted no member (JOB-Y2).
+type SetAcceptance struct {
+	Outcome  AcceptanceOutcome
+	Receipts []Receipt
+	Reason   string
+	Group    string
 }
 
 // Advisory nonnegative progress. Zero total means unknown.
@@ -2352,6 +2762,27 @@ type WorkObservation struct {
 	Mechanism WorkObservationMechanism
 }
 
+// One operation of a tree. Parent is the parent's operation id, empty at the
+// root. Group is the operation's group id when it is a group member.
+type TreeNode struct {
+	Snapshot OperationSnapshot
+	Parent   string
+	Group    string
+	Depth    int64
+}
+
+// Observed carries the root first and its descendants depth first, at most 256
+// nodes; complete is false when the tree had more. Progress rolls the nodes up:
+// summed done and total when every node knows its total, or else complete nodes
+// counted against all nodes (JOB-Y7). Other outcomes carry no nodes and zero
+// progress.
+type WorkTree struct {
+	Outcome  ObservationOutcome
+	Progress WorkProgress
+	Nodes    []TreeNode
+	Complete bool
+}
+
 // Caller-scoped accepted-operation observations without paths. Only page
 // carries snapshots. A noncomplete page always has a next cursor, even when no
 // own operations were scanned. Complete pages have empty next. Refusals carry
@@ -2366,6 +2797,16 @@ type InventoryPage struct {
 	Complete  bool
 }
 
+// Signal-only inventory invalidation (JOB-N4). Changed and unchanged carry the
+// next cursor; an empty after answers changed at once with the current cursor.
+// Gap carries the supplied cursor; restart with an empty after. Forbidden,
+// unavailable and invalid carry an empty next. It carries no records: the
+// caller reads again through the inventory list it invalidates.
+type InventoryObservation struct {
+	Outcome InventoryObservationOutcome
+	Next    string
+}
+
 // Requested acknowledges cancellation intent recorded on the named operation,
 // whichever scope accepted it; it is not stopped effects. Already_terminal
 // names an operation that ended. Unknown names no operation of this provider.
@@ -2374,6 +2815,52 @@ type InventoryPage struct {
 // store could not be reached (JOB-A13).
 type OperatorCancellation struct {
 	Outcome OperatorCancellationOutcome
+}
+
+// Requested acknowledges intent recorded on every operation in reach whose kind
+// honours it, or intent already as asked; it is not stopped or moved effects.
+// Already_terminal: every operation in reach ended. Cancel_requested: an
+// operation in reach carries cancel intent, which is kept, and nothing was
+// recorded. Unsupported: no operation in reach has a kind that honours the
+// intent, and nothing was recorded. Unknown names no operation of this
+// provider. Invalid is a malformed operation id. Forbidden is an evaluated
+// refusal of the caller's rule. Unavailable records nothing because the
+// decision or the store could not be reached (JOB-A21).
+type OperatorIntent struct {
+	Outcome OperatorIntentOutcome
+}
+
+// One unit of accepted work (JOB-Y10): an operation with no parent and no group
+// with its descendants, or the parentless members of one group with theirs.
+// Head is the root's operation id, or the group member with the lowest
+// operation id; CancelOperation on the head cancels the whole unit. Group is
+// true for a unit formed by a group. State, cancellation_requested, label,
+// waiting and failure are the root's; a group unit reads its state from the
+// group record, and its label from the set. Progress rolls up the unit's first
+// operations nodes, depth first, at most 256; complete is false when the unit
+// holds more. A unit names no subject, program, scope or provider path.
+type WorkUnit struct {
+	Head                  string
+	Group                 bool
+	State                 WorkState
+	Progress              WorkProgress
+	Operations            int64
+	Complete              bool
+	CancellationRequested bool
+	Label                 string
+	Waiting               string
+	Failure               *WorkFailure
+}
+
+// Units of every caller scope, each once at its head, in ListAccountWork's weak
+// traversal order. Only page carries units. A noncomplete page always has a
+// next cursor; complete pages have empty next. Refusals carry no units, empty
+// next and complete=false (JOB-Y10).
+type WorkUnitPage struct {
+	Outcome  InventoryOutcome
+	Units    []WorkUnit
+	Next     string
+	Complete bool
 }
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -2466,6 +2953,14 @@ type oaRecoverableAcceptanceCancelWorkArguments struct {
 	Identity RequestIdentity
 }
 
+type oaRecoverableAcceptanceSubmitSetArguments struct {
+	JobSet JobSet
+}
+
+type oaRecoverableAcceptanceSubmitWithExtensionsArguments struct {
+	Request SubmissionWithExtensions
+}
+
 type oaOperationControlObserveWorkArguments struct {
 	Identity RequestIdentity
 }
@@ -2487,9 +2982,29 @@ type oaOperationControlLinkResultArguments struct {
 	Destination string
 }
 
+type oaOperationControlChildrenArguments struct {
+	Parent RequestIdentity
+	Cursor string
+}
+
+type oaOperationControlTreeArguments struct {
+	Identity RequestIdentity
+}
+
+type oaOperationControlFollowJobArguments struct {
+	Identity RequestIdentity
+	After    string
+	WaitMs   int64
+}
+
 type oaJobInventoryListWorkArguments struct {
 	Cursor string
 	Limit  int64
+}
+
+type oaJobInventoryObserveInventoryArguments struct {
+	After  string
+	WaitMs int64
 }
 
 type oaJobOperatorListAccountWorkArguments struct {
@@ -2501,11 +3016,34 @@ type oaJobOperatorCancelOperationArguments struct {
 	OperationID string
 }
 
+type oaJobOperatorListAccountUnitsArguments struct {
+	Cursor string
+	Limit  int64
+}
+
+type oaJobOperatorReadAccountUnitArguments struct {
+	OperationID string
+}
+
+type oaJobOperatorPauseOperationArguments struct {
+	OperationID string
+}
+
+type oaJobOperatorResumeOperationArguments struct {
+	OperationID string
+}
+
+type oaJobOperatorObserveAccountInventoryArguments struct {
+	After  string
+	WaitMs int64
+}
+
 type oaServiceFrame struct {
 	Version   int32
 	Service   string
 	Method    string
 	Arguments Raw
+	TimeoutMs *int64
 }
 
 type oaServiceReply struct {
@@ -2537,6 +3075,14 @@ type oaRecoverableAcceptanceCancelWorkResult struct {
 	Value CancellationResult
 }
 
+type oaRecoverableAcceptanceSubmitSetResult struct {
+	Value SetAcceptance
+}
+
+type oaRecoverableAcceptanceSubmitWithExtensionsResult struct {
+	Value AcceptanceResult
+}
+
 type oaOperationControlObserveWorkResult struct {
 	Value ObservationResult
 }
@@ -2553,8 +3099,24 @@ type oaOperationControlLinkResultResult struct {
 	Value ResultLink
 }
 
+type oaOperationControlChildrenResult struct {
+	Value InventoryPage
+}
+
+type oaOperationControlTreeResult struct {
+	Value WorkTree
+}
+
+type oaOperationControlFollowJobResult struct {
+	Value WorkObservation
+}
+
 type oaJobInventoryListWorkResult struct {
 	Value InventoryPage
+}
+
+type oaJobInventoryObserveInventoryResult struct {
+	Value InventoryObservation
 }
 
 type oaJobOperatorListAccountWorkResult struct {
@@ -2563,6 +3125,26 @@ type oaJobOperatorListAccountWorkResult struct {
 
 type oaJobOperatorCancelOperationResult struct {
 	Value OperatorCancellation
+}
+
+type oaJobOperatorListAccountUnitsResult struct {
+	Value WorkUnitPage
+}
+
+type oaJobOperatorReadAccountUnitResult struct {
+	Value WorkTree
+}
+
+type oaJobOperatorPauseOperationResult struct {
+	Value OperatorIntent
+}
+
+type oaJobOperatorResumeOperationResult struct {
+	Value OperatorIntent
+}
+
+type oaJobOperatorObserveAccountInventoryResult struct {
+	Value InventoryObservation
 }
 
 func encRequestIdentity(out []byte, v *RequestIdentity, depth int) []byte {
@@ -2623,6 +3205,41 @@ func encSubmission(out []byte, v *Submission, depth int) []byte {
 		out = esc(out, "label")
 		out = append(out, ':', ' ')
 		out = esc(out, v.Label)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSubmissionWithExtensions(out []byte, v *SubmissionWithExtensions, depth int) []byte {
+	if n := len(v.Extensions); n > 8 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for oaElement := range v.Extensions {
+		if n := len(oaElement); n < 1 || n > 128 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for oaElement := range v.Extensions {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "submission")
+	out = append(out, ':', ' ')
+	out = encSubmission(out, &v.Submission, depth+1)
+	if len(v.Extensions) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "extensions")
+		out = append(out, ':', ' ')
+		out = rawmap(out, v.Extensions, depth+1)
 	}
 	out = append(out, '\n')
 	out = pad(out, depth)
@@ -2736,6 +3353,180 @@ func encCancellationResult(out []byte, v *CancellationResult, depth int) []byte 
 	out = esc(out, "outcome")
 	out = append(out, ':', ' ')
 	out = esc(out, v.Outcome.String())
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSetMember(out []byte, v *SetMember, depth int) []byte {
+	if n := len(v.Parent); n != 0 && (n < 1 || n > 256) {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Parent {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.After); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.After {
+		if n := len(oaElement); n < 1 || n > 256 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for _, oaElement := range v.After {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
+	if n := len(v.Extensions); n > 8 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for oaElement := range v.Extensions {
+		if n := len(oaElement); n < 1 || n > 128 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for oaElement := range v.Extensions {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
+	if v.On != 0 {
+		if !(v.On).Known() {
+			panic(&Refusal{Word: "bad_enum", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "submission")
+	out = append(out, ':', ' ')
+	out = encSubmission(out, &v.Submission, depth+1)
+	if v.Parent != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "parent")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Parent)
+	}
+	if len(v.After) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "after")
+		out = append(out, ':', ' ')
+		out = strs(out, v.After, depth+1)
+	}
+	if v.On != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "on")
+		out = append(out, ':', ' ')
+		out = esc(out, v.On.String())
+	}
+	if len(v.Extensions) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "extensions")
+		out = append(out, ':', ' ')
+		out = rawmap(out, v.Extensions, depth+1)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encJobSet(out []byte, v *JobSet, depth int) []byte {
+	if n := len(v.Members); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Label); n != 0 && (n < 1 || n > 256) {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "members")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Members, depth+1, encSetMember)
+	if v.Group {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "group")
+		out = append(out, ':', ' ')
+		if v.Group {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
+	}
+	if v.Label != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "label")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Label)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encSetAcceptance(out []byte, v *SetAcceptance, depth int) []byte {
+	if n := len(v.Receipts); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Reason); n > 4096 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Group); n != 0 && (n < 1 || n > 256) {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Group {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "receipts")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Receipts, depth+1, encReceipt)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "reason")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Reason)
+	if v.Group != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "group")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Group)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3022,6 +3813,97 @@ func encWorkObservation(out []byte, v *WorkObservation, depth int) []byte {
 	return append(out, '}')
 }
 
+func encTreeNode(out []byte, v *TreeNode, depth int) []byte {
+	if n := len(v.Parent); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Parent {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Group); n != 0 && (n < 1 || n > 256) {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Group {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.Depth < 0 || v.Depth > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "snapshot")
+	out = append(out, ':', ' ')
+	out = encOperationSnapshot(out, &v.Snapshot, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "parent")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Parent)
+	if v.Group != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "group")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Group)
+	}
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "depth")
+	out = append(out, ':', ' ')
+	out = num(out, v.Depth)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encWorkTree(out []byte, v *WorkTree, depth int) []byte {
+	if n := len(v.Nodes); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "progress")
+	out = append(out, ':', ' ')
+	out = encWorkProgress(out, &v.Progress, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "nodes")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Nodes, depth+1, encTreeNode)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "complete")
+	out = append(out, ':', ' ')
+	if v.Complete {
+		out = append(out, 't', 'r', 'u', 'e')
+	} else {
+		out = append(out, 'f', 'a', 'l', 's', 'e')
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encInventoryPage(out []byte, v *InventoryPage, depth int) []byte {
 	if !(v.Outcome).Known() {
 		panic(&Refusal{Word: "bad_enum", Offset: 0})
@@ -3059,6 +3941,35 @@ func encInventoryPage(out []byte, v *InventoryPage, depth int) []byte {
 	return append(out, '}')
 }
 
+func encInventoryObservation(out []byte, v *InventoryObservation, depth int) []byte {
+	if n := len(v.Next); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Next {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "next")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Next)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOperatorCancellation(out []byte, v *OperatorCancellation, depth int) []byte {
 	if !(v.Outcome).Known() {
 		panic(&Refusal{Word: "bad_enum", Offset: 0})
@@ -3069,6 +3980,168 @@ func encOperatorCancellation(out []byte, v *OperatorCancellation, depth int) []b
 	out = esc(out, "outcome")
 	out = append(out, ':', ' ')
 	out = esc(out, v.Outcome.String())
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOperatorIntent(out []byte, v *OperatorIntent, depth int) []byte {
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encWorkUnit(out []byte, v *WorkUnit, depth int) []byte {
+	if n := len(v.Head); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Head {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.Operations < 1 || v.Operations > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Label); n != 0 && (n < 1 || n > 256) {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Waiting); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.State).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "head")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Head)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "group")
+	out = append(out, ':', ' ')
+	if v.Group {
+		out = append(out, 't', 'r', 'u', 'e')
+	} else {
+		out = append(out, 'f', 'a', 'l', 's', 'e')
+	}
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "state")
+	out = append(out, ':', ' ')
+	out = esc(out, v.State.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "progress")
+	out = append(out, ':', ' ')
+	out = encWorkProgress(out, &v.Progress, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "operations")
+	out = append(out, ':', ' ')
+	out = num(out, v.Operations)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "complete")
+	out = append(out, ':', ' ')
+	if v.Complete {
+		out = append(out, 't', 'r', 'u', 'e')
+	} else {
+		out = append(out, 'f', 'a', 'l', 's', 'e')
+	}
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "cancellation_requested")
+	out = append(out, ':', ' ')
+	if v.CancellationRequested {
+		out = append(out, 't', 'r', 'u', 'e')
+	} else {
+		out = append(out, 'f', 'a', 'l', 's', 'e')
+	}
+	if v.Label != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "label")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Label)
+	}
+	if v.Waiting != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "waiting")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Waiting)
+	}
+	if v.Failure != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "failure")
+		out = append(out, ':', ' ')
+		out = encWorkFailure(out, v.Failure, depth+1)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encWorkUnitPage(out []byte, v *WorkUnitPage, depth int) []byte {
+	if n := len(v.Units); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Next); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "units")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Units, depth+1, encWorkUnit)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "next")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Next)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "complete")
+	out = append(out, ':', ' ')
+	if v.Complete {
+		out = append(out, 't', 'r', 'u', 'e')
+	} else {
+		out = append(out, 'f', 'a', 'l', 's', 'e')
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3465,6 +4538,30 @@ func encOARecoverableAcceptanceCancelWorkArguments(out []byte, v *oaRecoverableA
 	return append(out, '}')
 }
 
+func encOARecoverableAcceptanceSubmitSetArguments(out []byte, v *oaRecoverableAcceptanceSubmitSetArguments, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "job_set")
+	out = append(out, ':', ' ')
+	out = encJobSet(out, &v.JobSet, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOARecoverableAcceptanceSubmitWithExtensionsArguments(out []byte, v *oaRecoverableAcceptanceSubmitWithExtensionsArguments, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "request")
+	out = append(out, ':', ' ')
+	out = encSubmissionWithExtensions(out, &v.Request, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAOperationControlObserveWorkArguments(out []byte, v *oaOperationControlObserveWorkArguments, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3554,6 +4651,79 @@ func encOAOperationControlLinkResultArguments(out []byte, v *oaOperationControlL
 	return append(out, '}')
 }
 
+func encOAOperationControlChildrenArguments(out []byte, v *oaOperationControlChildrenArguments, depth int) []byte {
+	if n := len(v.Cursor); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Cursor {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "parent")
+	out = append(out, ':', ' ')
+	out = encRequestIdentity(out, &v.Parent, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "cursor")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Cursor)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAOperationControlTreeArguments(out []byte, v *oaOperationControlTreeArguments, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "identity")
+	out = append(out, ':', ' ')
+	out = encRequestIdentity(out, &v.Identity, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAOperationControlFollowJobArguments(out []byte, v *oaOperationControlFollowJobArguments, depth int) []byte {
+	if n := len(v.After); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "identity")
+	out = append(out, ':', ' ')
+	out = encRequestIdentity(out, &v.Identity, depth+1)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "after")
+	out = append(out, ':', ' ')
+	out = esc(out, v.After)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAJobInventoryListWorkArguments(out []byte, v *oaJobInventoryListWorkArguments, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3567,6 +4737,35 @@ func encOAJobInventoryListWorkArguments(out []byte, v *oaJobInventoryListWorkArg
 	out = esc(out, "limit")
 	out = append(out, ':', ' ')
 	out = num(out, v.Limit)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobInventoryObserveInventoryArguments(out []byte, v *oaJobInventoryObserveInventoryArguments, depth int) []byte {
+	if n := len(v.After); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "after")
+	out = append(out, ':', ' ')
+	out = esc(out, v.After)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3602,6 +4801,116 @@ func encOAJobOperatorCancelOperationArguments(out []byte, v *oaJobOperatorCancel
 	return append(out, '}')
 }
 
+func encOAJobOperatorListAccountUnitsArguments(out []byte, v *oaJobOperatorListAccountUnitsArguments, depth int) []byte {
+	if n := len(v.Cursor); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "cursor")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Cursor)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "limit")
+	out = append(out, ':', ' ')
+	out = num(out, v.Limit)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorReadAccountUnitArguments(out []byte, v *oaJobOperatorReadAccountUnitArguments, depth int) []byte {
+	if n := len(v.OperationID); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.OperationID {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "operation_id")
+	out = append(out, ':', ' ')
+	out = esc(out, v.OperationID)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorPauseOperationArguments(out []byte, v *oaJobOperatorPauseOperationArguments, depth int) []byte {
+	if n := len(v.OperationID); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.OperationID {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "operation_id")
+	out = append(out, ':', ' ')
+	out = esc(out, v.OperationID)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorResumeOperationArguments(out []byte, v *oaJobOperatorResumeOperationArguments, depth int) []byte {
+	if n := len(v.OperationID); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.OperationID {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "operation_id")
+	out = append(out, ':', ' ')
+	out = esc(out, v.OperationID)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorObserveAccountInventoryArguments(out []byte, v *oaJobOperatorObserveAccountInventoryArguments, depth int) []byte {
+	if n := len(v.After); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "after")
+	out = append(out, ':', ' ')
+	out = esc(out, v.After)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3627,6 +4936,14 @@ func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = esc(out, "arguments")
 	out = append(out, ':', ' ')
 	out = append(out, v.Arguments...)
+	if v.TimeoutMs != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "timeout_ms")
+		out = append(out, ':', ' ')
+		out = num(out, *v.TimeoutMs)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3738,6 +5055,30 @@ func encOARecoverableAcceptanceCancelWorkResult(out []byte, v *oaRecoverableAcce
 	return append(out, '}')
 }
 
+func encOARecoverableAcceptanceSubmitSetResult(out []byte, v *oaRecoverableAcceptanceSubmitSetResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encSetAcceptance(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOARecoverableAcceptanceSubmitWithExtensionsResult(out []byte, v *oaRecoverableAcceptanceSubmitWithExtensionsResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encAcceptanceResult(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAOperationControlObserveWorkResult(out []byte, v *oaOperationControlObserveWorkResult, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3786,6 +5127,42 @@ func encOAOperationControlLinkResultResult(out []byte, v *oaOperationControlLink
 	return append(out, '}')
 }
 
+func encOAOperationControlChildrenResult(out []byte, v *oaOperationControlChildrenResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encInventoryPage(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAOperationControlTreeResult(out []byte, v *oaOperationControlTreeResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encWorkTree(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAOperationControlFollowJobResult(out []byte, v *oaOperationControlFollowJobResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encWorkObservation(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAJobInventoryListWorkResult(out []byte, v *oaJobInventoryListWorkResult, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3793,6 +5170,18 @@ func encOAJobInventoryListWorkResult(out []byte, v *oaJobInventoryListWorkResult
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encInventoryPage(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobInventoryObserveInventoryResult(out []byte, v *oaJobInventoryObserveInventoryResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encInventoryObservation(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3817,6 +5206,66 @@ func encOAJobOperatorCancelOperationResult(out []byte, v *oaJobOperatorCancelOpe
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encOperatorCancellation(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorListAccountUnitsResult(out []byte, v *oaJobOperatorListAccountUnitsResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encWorkUnitPage(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorReadAccountUnitResult(out []byte, v *oaJobOperatorReadAccountUnitResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encWorkTree(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorPauseOperationResult(out []byte, v *oaJobOperatorPauseOperationResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encOperatorIntent(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorResumeOperationResult(out []byte, v *oaJobOperatorResumeOperationResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encOperatorIntent(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAJobOperatorObserveAccountInventoryResult(out []byte, v *oaJobOperatorObserveAccountInventoryResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encInventoryObservation(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -4827,6 +6276,90 @@ func (r *reader) decodeSubmission() (*Submission, error) {
 	return v, nil
 }
 
+func (r *reader) decodeSubmissionWithExtensions() (*SubmissionWithExtensions, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SubmissionWithExtensions{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "submission":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSubmission()
+				if err != nil {
+					return nil, err
+				}
+				v.Submission = *x
+			case "extensions":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.rawMap()
+				if err != nil {
+					return nil, err
+				}
+				v.Extensions = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Extensions); n > 8 {
+		return nil, r.refuse("bad_value")
+	}
+	for oaElement := range v.Extensions {
+		if n := len(oaElement); n < 1 || n > 128 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for oaElement := range v.Extensions {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				return nil, r.refuse("bad_value")
+			}
+		}
+	}
+	return v, nil
+}
+
 func (r *reader) decodeReceipt() (*Receipt, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -5160,6 +6693,347 @@ func (r *reader) decodeCancellationResult() (*CancellationResult, error) {
 	r.depth--
 	if seen&1 != 1 {
 		return nil, r.refuse("missing_field")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSetMember() (*SetMember, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SetMember{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "submission":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSubmission()
+				if err != nil {
+					return nil, err
+				}
+				v.Submission = *x
+			case "parent":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Parent = x
+			case "after":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.After = x
+			case "on":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseDependencyOn(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.On = word
+			case "extensions":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.rawMap()
+				if err != nil {
+					return nil, err
+				}
+				v.Extensions = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Parent); n != 0 && (n < 1 || n > 256) {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Parent {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.After); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.After {
+		if n := len(oaElement); n < 1 || n > 256 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for _, oaElement := range v.After {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				return nil, r.refuse("bad_value")
+			}
+		}
+	}
+	if n := len(v.Extensions); n > 8 {
+		return nil, r.refuse("bad_value")
+	}
+	for oaElement := range v.Extensions {
+		if n := len(oaElement); n < 1 || n > 128 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for oaElement := range v.Extensions {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				return nil, r.refuse("bad_value")
+			}
+		}
+	}
+	if (seen & 8) != 0 {
+		if !(v.On).Known() {
+			return nil, r.refuse("bad_enum")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeJobSet() (*JobSet, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &JobSet{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "members":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := decodeList(r, (*reader).decodeSetMember)
+				if err != nil {
+					return nil, err
+				}
+				v.Members = x
+			case "group":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Group = x
+			case "label":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Label = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Members); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Label); n != 0 && (n < 1 || n > 256) {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeSetAcceptance() (*SetAcceptance, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &SetAcceptance{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseAcceptanceOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "receipts":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := decodeList(r, (*reader).decodeReceipt)
+				if err != nil {
+					return nil, err
+				}
+				v.Receipts = x
+			case "reason":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Reason = x
+			case "group":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Group = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Receipts); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Reason); n > 4096 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Group); n != 0 && (n < 1 || n > 256) {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Group {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
 	}
 	if !(v.Outcome).Known() {
 		return nil, r.refuse("bad_enum")
@@ -5906,6 +7780,213 @@ func (r *reader) decodeWorkObservation() (*WorkObservation, error) {
 	return v, nil
 }
 
+func (r *reader) decodeTreeNode() (*TreeNode, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &TreeNode{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "snapshot":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeOperationSnapshot()
+				if err != nil {
+					return nil, err
+				}
+				v.Snapshot = *x
+			case "parent":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Parent = x
+			case "group":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Group = x
+			case "depth":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Depth = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&11 != 11 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Parent); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Parent {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Group); n != 0 && (n < 1 || n > 256) {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Group {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.Depth < 0 || v.Depth > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeWorkTree() (*WorkTree, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &WorkTree{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseObservationOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "progress":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.decodeWorkProgress()
+				if err != nil {
+					return nil, err
+				}
+				v.Progress = *x
+			case "nodes":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := decodeList(r, (*reader).decodeTreeNode)
+				if err != nil {
+					return nil, err
+				}
+				v.Nodes = x
+			case "complete":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Complete = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&15 != 15 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Nodes); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeInventoryPage() (*InventoryPage, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -6002,6 +8083,90 @@ func (r *reader) decodeInventoryPage() (*InventoryPage, error) {
 	return v, nil
 }
 
+func (r *reader) decodeInventoryObservation() (*InventoryObservation, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &InventoryObservation{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseInventoryObservationOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "next":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Next = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Next); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Next {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOperatorCancellation() (*OperatorCancellation, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -6061,6 +8226,347 @@ func (r *reader) decodeOperatorCancellation() (*OperatorCancellation, error) {
 	r.depth--
 	if seen&1 != 1 {
 		return nil, r.refuse("missing_field")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOperatorIntent() (*OperatorIntent, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &OperatorIntent{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseOperatorIntentOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeWorkUnit() (*WorkUnit, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &WorkUnit{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "head":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Head = x
+			case "group":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Group = x
+			case "state":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseWorkState(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.State = word
+			case "progress":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.decodeWorkProgress()
+				if err != nil {
+					return nil, err
+				}
+				v.Progress = *x
+			case "operations":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Operations = x
+			case "complete":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Complete = x
+			case "cancellation_requested":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.CancellationRequested = x
+			case "label":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Label = x
+			case "waiting":
+				if seen&256 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 256
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Waiting = x
+			case "failure":
+				if seen&512 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 512
+				x, err := r.decodeWorkFailure()
+				if err != nil {
+					return nil, err
+				}
+				v.Failure = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&127 != 127 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Head); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Head {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.Operations < 1 || v.Operations > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Label); n != 0 && (n < 1 || n > 256) {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Waiting); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if !(v.State).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeWorkUnitPage() (*WorkUnitPage, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &WorkUnitPage{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseInventoryOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "units":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := decodeList(r, (*reader).decodeWorkUnit)
+				if err != nil {
+					return nil, err
+				}
+				v.Units = x
+			case "next":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Next = x
+			case "complete":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Complete = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&15 != 15 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Units); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Next); n > 128 {
+		return nil, r.refuse("bad_value")
 	}
 	if !(v.Outcome).Known() {
 		return nil, r.refuse("bad_enum")
@@ -6981,6 +9487,124 @@ func (r *reader) decodeOARecoverableAcceptanceCancelWorkArguments() (*oaRecovera
 	return v, nil
 }
 
+func (r *reader) decodeOARecoverableAcceptanceSubmitSetArguments() (*oaRecoverableAcceptanceSubmitSetArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaRecoverableAcceptanceSubmitSetArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "job_set":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeJobSet()
+				if err != nil {
+					return nil, err
+				}
+				v.JobSet = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOARecoverableAcceptanceSubmitWithExtensionsArguments() (*oaRecoverableAcceptanceSubmitWithExtensionsArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaRecoverableAcceptanceSubmitWithExtensionsArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "request":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSubmissionWithExtensions()
+				if err != nil {
+					return nil, err
+				}
+				v.Request = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAOperationControlObserveWorkArguments() (*oaOperationControlObserveWorkArguments, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -7278,6 +9902,232 @@ func (r *reader) decodeOAOperationControlLinkResultArguments() (*oaOperationCont
 	return v, nil
 }
 
+func (r *reader) decodeOAOperationControlChildrenArguments() (*oaOperationControlChildrenArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaOperationControlChildrenArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "parent":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeRequestIdentity()
+				if err != nil {
+					return nil, err
+				}
+				v.Parent = *x
+			case "cursor":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Cursor = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Cursor); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Cursor {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAOperationControlTreeArguments() (*oaOperationControlTreeArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaOperationControlTreeArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "identity":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeRequestIdentity()
+				if err != nil {
+					return nil, err
+				}
+				v.Identity = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAOperationControlFollowJobArguments() (*oaOperationControlFollowJobArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaOperationControlFollowJobArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "identity":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeRequestIdentity()
+				if err != nil {
+					return nil, err
+				}
+				v.Identity = *x
+			case "after":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.After = x
+			case "wait_ms":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.After); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAJobInventoryListWorkArguments() (*oaJobInventoryListWorkArguments, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -7343,6 +10193,86 @@ func (r *reader) decodeOAJobInventoryListWorkArguments() (*oaJobInventoryListWor
 	r.depth--
 	if seen&3 != 3 {
 		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobInventoryObserveInventoryArguments() (*oaJobInventoryObserveInventoryArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobInventoryObserveInventoryArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "after":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.After = x
+			case "wait_ms":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.After); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
 	}
 	return v, nil
 }
@@ -7475,6 +10405,359 @@ func (r *reader) decodeOAJobOperatorCancelOperationArguments() (*oaJobOperatorCa
 	return v, nil
 }
 
+func (r *reader) decodeOAJobOperatorListAccountUnitsArguments() (*oaJobOperatorListAccountUnitsArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorListAccountUnitsArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "cursor":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Cursor = x
+			case "limit":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Limit = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Cursor); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorReadAccountUnitArguments() (*oaJobOperatorReadAccountUnitArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorReadAccountUnitArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "operation_id":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.OperationID = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.OperationID); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.OperationID {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorPauseOperationArguments() (*oaJobOperatorPauseOperationArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorPauseOperationArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "operation_id":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.OperationID = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.OperationID); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.OperationID {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorResumeOperationArguments() (*oaJobOperatorResumeOperationArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorResumeOperationArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "operation_id":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.OperationID = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.OperationID); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.OperationID {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorObserveAccountInventoryArguments() (*oaJobOperatorObserveAccountInventoryArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorObserveAccountInventoryArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "after":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.After = x
+			case "wait_ms":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.After); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -7543,6 +10826,16 @@ func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 					return nil, err
 				}
 				v.Arguments = x
+			case "timeout_ms":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TimeoutMs = &x
 			default:
 				return nil, r.refuse("unknown_field")
 			}
@@ -7968,6 +11261,124 @@ func (r *reader) decodeOARecoverableAcceptanceCancelWorkResult() (*oaRecoverable
 	return v, nil
 }
 
+func (r *reader) decodeOARecoverableAcceptanceSubmitSetResult() (*oaRecoverableAcceptanceSubmitSetResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaRecoverableAcceptanceSubmitSetResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeSetAcceptance()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOARecoverableAcceptanceSubmitWithExtensionsResult() (*oaRecoverableAcceptanceSubmitWithExtensionsResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaRecoverableAcceptanceSubmitWithExtensionsResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeAcceptanceResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAOperationControlObserveWorkResult() (*oaOperationControlObserveWorkResult, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -8204,6 +11615,183 @@ func (r *reader) decodeOAOperationControlLinkResultResult() (*oaOperationControl
 	return v, nil
 }
 
+func (r *reader) decodeOAOperationControlChildrenResult() (*oaOperationControlChildrenResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaOperationControlChildrenResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeInventoryPage()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAOperationControlTreeResult() (*oaOperationControlTreeResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaOperationControlTreeResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeWorkTree()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAOperationControlFollowJobResult() (*oaOperationControlFollowJobResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaOperationControlFollowJobResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeWorkObservation()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAJobInventoryListWorkResult() (*oaJobInventoryListWorkResult, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -8238,6 +11826,65 @@ func (r *reader) decodeOAJobInventoryListWorkResult() (*oaJobInventoryListWorkRe
 				}
 				seen |= 1
 				x, err := r.decodeInventoryPage()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobInventoryObserveInventoryResult() (*oaJobInventoryObserveInventoryResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobInventoryObserveInventoryResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeInventoryObservation()
 				if err != nil {
 					return nil, err
 				}
@@ -8381,6 +12028,301 @@ func (r *reader) decodeOAJobOperatorCancelOperationResult() (*oaJobOperatorCance
 	return v, nil
 }
 
+func (r *reader) decodeOAJobOperatorListAccountUnitsResult() (*oaJobOperatorListAccountUnitsResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorListAccountUnitsResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeWorkUnitPage()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorReadAccountUnitResult() (*oaJobOperatorReadAccountUnitResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorReadAccountUnitResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeWorkTree()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorPauseOperationResult() (*oaJobOperatorPauseOperationResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorPauseOperationResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeOperatorIntent()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorResumeOperationResult() (*oaJobOperatorResumeOperationResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorResumeOperationResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeOperatorIntent()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAJobOperatorObserveAccountInventoryResult() (*oaJobOperatorObserveAccountInventoryResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaJobOperatorObserveAccountInventoryResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeInventoryObservation()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func Decode(in []byte) (*AcceptanceResult, error) {
 	r := &reader{buf: in}
 	r.ws()
@@ -8423,6 +12365,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encSubmission(nil, v, 0), nil
+	case SubmissionWithExtensions:
+		return encSubmissionWithExtensions(nil, &v, 0), nil
+	case *SubmissionWithExtensions:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSubmissionWithExtensions(nil, v, 0), nil
 	case Receipt:
 		return encReceipt(nil, &v, 0), nil
 	case *Receipt:
@@ -8451,6 +12400,27 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encCancellationResult(nil, v, 0), nil
+	case SetMember:
+		return encSetMember(nil, &v, 0), nil
+	case *SetMember:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSetMember(nil, v, 0), nil
+	case JobSet:
+		return encJobSet(nil, &v, 0), nil
+	case *JobSet:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encJobSet(nil, v, 0), nil
+	case SetAcceptance:
+		return encSetAcceptance(nil, &v, 0), nil
+	case *SetAcceptance:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encSetAcceptance(nil, v, 0), nil
 	case WorkProgress:
 		return encWorkProgress(nil, &v, 0), nil
 	case *WorkProgress:
@@ -8507,6 +12477,20 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encWorkObservation(nil, v, 0), nil
+	case TreeNode:
+		return encTreeNode(nil, &v, 0), nil
+	case *TreeNode:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encTreeNode(nil, v, 0), nil
+	case WorkTree:
+		return encWorkTree(nil, &v, 0), nil
+	case *WorkTree:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encWorkTree(nil, v, 0), nil
 	case InventoryPage:
 		return encInventoryPage(nil, &v, 0), nil
 	case *InventoryPage:
@@ -8514,6 +12498,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encInventoryPage(nil, v, 0), nil
+	case InventoryObservation:
+		return encInventoryObservation(nil, &v, 0), nil
+	case *InventoryObservation:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encInventoryObservation(nil, v, 0), nil
 	case OperatorCancellation:
 		return encOperatorCancellation(nil, &v, 0), nil
 	case *OperatorCancellation:
@@ -8521,6 +12512,27 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encOperatorCancellation(nil, v, 0), nil
+	case OperatorIntent:
+		return encOperatorIntent(nil, &v, 0), nil
+	case *OperatorIntent:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encOperatorIntent(nil, v, 0), nil
+	case WorkUnit:
+		return encWorkUnit(nil, &v, 0), nil
+	case *WorkUnit:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encWorkUnit(nil, v, 0), nil
+	case WorkUnitPage:
+		return encWorkUnitPage(nil, &v, 0), nil
+	case *WorkUnitPage:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encWorkUnitPage(nil, v, 0), nil
 	case EndpointRefusalDetail:
 		return encEndpointRefusalDetail(nil, &v, 0), nil
 	case *EndpointRefusalDetail:
@@ -8594,6 +12606,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *SubmissionWithExtensions:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSubmissionWithExtensions()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *Receipt:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -8641,6 +12667,48 @@ func FromJSON(data []byte, v any) error {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeCancellationResult()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SetMember:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSetMember()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *JobSet:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeJobSet()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *SetAcceptance:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeSetAcceptance()
 		if err != nil {
 			return err
 		}
@@ -8762,6 +12830,34 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *TreeNode:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeTreeNode()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *WorkTree:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeWorkTree()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *InventoryPage:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -8776,11 +12872,67 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *InventoryObservation:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeInventoryObservation()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *OperatorCancellation:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeOperatorCancellation()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *OperatorIntent:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeOperatorIntent()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *WorkUnit:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeWorkUnit()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *WorkUnitPage:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeWorkUnitPage()
 		if err != nil {
 			return err
 		}
@@ -8977,6 +13129,93 @@ func servicePayload(frame []byte) (*oaServiceFrame, error) {
 	return v, nil
 }
 
+// CallContext is the context a handler of frame runs under: parent, the
+// transport's call context, which ends when the caller's connection closes,
+// ending also when the caller's remaining time the envelope carries runs out
+// (timeout_ms, abstraction-ipc IPC-A1). A frame without timeout_ms keeps
+// parent's own deadline, the server's documented default.
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return context.WithCancel(parent)
+	}
+	return callContext(parent, v)
+}
+
+// maxTimeoutMs is 100 years: a timeout_ms above it reads as absent (IPC-A1).
+const maxTimeoutMs = int64(100 * 365 * 24 * 3600 * 1000)
+
+func callContext(parent context.Context, v *oaServiceFrame) (context.Context, context.CancelFunc) {
+	if v.TimeoutMs == nil || *v.TimeoutMs > maxTimeoutMs {
+		return context.WithCancel(parent)
+	}
+	ms := *v.TimeoutMs
+	if ms < 0 {
+		ms = 0
+	}
+	return context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+}
+
+// RetimedFrame is frame with its timeout_ms set to timeoutMs, or removed when
+// timeoutMs is nil, for a relay that forwards a frame it received
+// (abstraction-ipc IPC-D2): the remainder to a peer that reads it, nothing to
+// one that did not advertise it (IPC-S6).
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				out = nil
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	v.TimeoutMs = timeoutMs
+	out = encOAServiceFrame(nil, v, 0)
+	if _, err = servicePayload(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// exchangeTimed sends a client's frame. A transport whose peer reads
+// timeout_ms (IPC-S6) has it rebuilt with the call's remaining milliseconds
+// when it writes; any other transport sends frame as it is.
+func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameTimed([]byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return x.ExchangeFrameTimed(frame, func(ms int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			v.TimeoutMs = &ms
+			out = encOAServiceFrame(nil, &v, 0)
+			if _, err = servicePayload(out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		})
+	}
+	x, ok := t.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return x.ExchangeFrame(frame)
+}
+
 // ServiceName validates the request envelope and version for routing. The chosen
 // generated dispatcher validates service, method and typed arguments before use.
 func ServiceName(frame []byte) (string, error) {
@@ -9065,13 +13304,13 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	}()
 	reply := oaServiceReply{Version: 1, Service: v.Service, Method: v.Method, Ok: err == nil, Payload: payload}
 	if err != nil {
-		e := oaServiceError{Code: string(ServiceErrorCodeHandlerError), Message: "handler failed"}
+		e := oaServiceError{Code: string(ServiceErrorCodeInternal), Message: "handler failed"}
 		switch x := err.(type) {
 		case *ServiceError:
 			if x.Code != "" {
 				e.Code = string(x.Code)
+				e.Message = x.Message
 			}
-			e.Message = x.Message
 		case DispatchError:
 			e.Code = string(x)
 			e.Message = ""
@@ -9091,7 +13330,12 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	return frame, nil
 }
 
-// handlerPanic writes a recovered handler panic and its stack to standard error.
+// handlerPanicSlog is log/slog's handler as this package found it; a program
+// that replaces it receives handler panics (logging LOG-S18).
+var handlerPanicSlog = slog.Default().Handler()
+
+// handlerPanic writes a recovered handler panic and its stack to standard
+// error, and to the program's own slog handler when it installed one.
 func handlerPanic(service, method string, p interface{}) {
 	value := "a value that is neither a string nor an error"
 	func() {
@@ -9105,7 +13349,14 @@ func handlerPanic(service, method string, p interface{}) {
 			value = v.String()
 		}
 	}()
-	print(service, " ", method, ": handler panic: ", value, "\n", string(debug.Stack()))
+	stack := string(debug.Stack())
+	print(service, " ", method, ": handler panic: ", value, "\n", stack)
+	go func() {
+		defer func() { _ = recover() }()
+		if slog.Default().Handler() != handlerPanicSlog {
+			slog.Error("handler panic", "crash.kind", "panic", "crash.source", "dispatcher", "crash.service", service, "crash.method", method, "crash.value", value, "crash.stack", stack)
+		}
+	}()
 }
 
 // EndpointContract is abstraction.facade/endpoint@1, which every dispatcher
@@ -9223,6 +13474,18 @@ func ServeEndpoint(frame []byte, program, version string, services ...ServedServ
 
 // ServeEndpointWithChecks supplies one program-level observation list.
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(context.Background(), frame, program, version, checks, services...)
+}
+
+// ServeEndpointContext is ServeEndpoint under the transport's call context,
+// which ends when the caller's connection closes. Each service answers
+// through its ExchangeFrameContext, whose handler runs under ctx ending also
+// at the caller's timeout_ms.
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(ctx, frame, program, version, nil, services...)
+}
+
+func serveEndpoint(ctx context.Context, frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -9237,6 +13500,11 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 	for _, service := range services {
 		if service.ServiceContract() != v.Service {
 			continue
+		}
+		if exchanger, ok := service.(interface {
+			ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+		}); ok {
+			return exchanger.ExchangeFrameContext(ctx, frame)
 		}
 		if exchanger, ok := service.(interface{ ExchangeFrame([]byte) ([]byte, error) }); ok {
 			return exchanger.ExchangeFrame(frame)
@@ -9317,7 +13585,7 @@ func ServeEndpointRemote(frame []byte, program, version string, admit func(contr
 		defer func() {
 			if p := recover(); p != nil {
 				handlerPanic(v.Service, v.Method+" admission", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}()
 		return admit(v.Service, v.Method, profile)
@@ -9379,11 +13647,70 @@ func RemoteMethodProfile(service interface{}, contract, method string) string {
 	return "local"
 }
 
+// contextTransport sends each frame under one context. A context already done
+// sends nothing; otherwise the frame goes through the transport's
+// ExchangeFrameContext or WriteFrameContext when it has them, as
+// listen.FrameClient does, or its ExchangeFrame or WriteFrame.
+type contextTransport struct {
+	transport interface{}
+	ctx       context.Context
+}
+
+func withContext(transport interface{}, ctx context.Context) contextTransport {
+	if c, ok := transport.(contextTransport); ok {
+		transport = c.transport
+	}
+	return contextTransport{transport: transport, ctx: ctx}
+}
+func (c contextTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return t.ExchangeFrame(frame)
+}
+func (c contextTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameTimedContext(context.Context, []byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameTimedContext(c.ctx, frame, timed)
+	}
+	return c.ExchangeFrame(frame)
+}
+func (c contextTransport) WriteFrame(frame []byte) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if t, ok := c.transport.(interface {
+		WriteFrameContext(context.Context, []byte) error
+	}); ok {
+		return t.WriteFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ WriteFrame([]byte) error })
+	if !ok {
+		return DispatchError("wrong_mode")
+	}
+	return t.WriteFrame(frame)
+}
+
 type RecoverableAcceptance interface {
 	GetHistoryWindow() (HistoryWindow, error)
 	Submit(submission Submission) (AcceptanceResult, error)
 	Reconcile(identity RequestIdentity) (AcceptanceResult, error)
 	CancelWork(identity RequestIdentity) (CancellationResult, error)
+	SubmitSet(jobSet JobSet) (SetAcceptance, error)
+	SubmitWithExtensions(request SubmissionWithExtensions) (AcceptanceResult, error)
 }
 type RecoverableAcceptanceTransport interface {
 	FrameExchanger
@@ -9396,8 +13723,26 @@ func NewRecoverableAcceptanceClient(t RecoverableAcceptanceTransport) *Recoverab
 	return &RecoverableAcceptanceClient{transport: t}
 }
 
-type RecoverableAcceptanceDispatcher struct{ Handler RecoverableAcceptance }
+type RecoverableAcceptanceDispatcher struct {
+	Handler RecoverableAcceptance
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) RecoverableAcceptance
+}
 
+func (d *RecoverableAcceptanceDispatcher) handler(ctx context.Context, v *oaServiceFrame) (RecoverableAcceptance, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *RecoverableAcceptanceClient) WithContext(ctx context.Context) *RecoverableAcceptanceClient {
+	return &RecoverableAcceptanceClient{transport: withContext(c.transport, ctx)}
+}
 func (d *RecoverableAcceptanceDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -9416,6 +13761,10 @@ func (d *RecoverableAcceptanceDispatcher) RemoteMethodProfile(contract, method s
 	case "Reconcile":
 		return "local", true
 	case "CancelWork":
+		return "local", true
+	case "SubmitSet":
+		return "local", true
+	case "SubmitWithExtensions":
 		return "local", true
 	}
 	return "local", false
@@ -9437,7 +13786,7 @@ func (c *RecoverableAcceptanceClient) GetHistoryWindow() (result HistoryWindow, 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9479,7 +13828,7 @@ func (c *RecoverableAcceptanceClient) Submit(submission Submission) (result Acce
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9521,7 +13870,7 @@ func (c *RecoverableAcceptanceClient) Reconcile(identity RequestIdentity) (resul
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9563,7 +13912,7 @@ func (c *RecoverableAcceptanceClient) CancelWork(identity RequestIdentity) (resu
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9576,6 +13925,90 @@ func (c *RecoverableAcceptanceClient) CancelWork(identity RequestIdentity) (resu
 	r.ws()
 	var decoded *oaRecoverableAcceptanceCancelWorkResult
 	decoded, err = r.decodeOARecoverableAcceptanceCancelWorkResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *RecoverableAcceptanceClient) SubmitSet(jobSet JobSet) (result SetAcceptance, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaRecoverableAcceptanceSubmitSetArguments{JobSet: jobSet}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/acceptance@1", Method: "SubmitSet", Arguments: Raw(encOARecoverableAcceptanceSubmitSetArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaRecoverableAcceptanceSubmitSetResult
+	decoded, err = r.decodeOARecoverableAcceptanceSubmitSetResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *RecoverableAcceptanceClient) SubmitWithExtensions(request SubmissionWithExtensions) (result AcceptanceResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaRecoverableAcceptanceSubmitWithExtensionsArguments{Request: request}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/acceptance@1", Method: "SubmitWithExtensions", Arguments: Raw(encOARecoverableAcceptanceSubmitWithExtensionsArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaRecoverableAcceptanceSubmitWithExtensionsResult
+	decoded, err = r.decodeOARecoverableAcceptanceSubmitWithExtensionsResult()
 	if err != nil {
 		return
 	}
@@ -9619,7 +14052,7 @@ func (d *RecoverableAcceptanceDispatcher) ServiceContract() string {
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *RecoverableAcceptanceDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:f196a1acc81c8a98874656274611f6bfe5cc8a1e59a8a9e300c7185624fd7834"
+	return "sha256:6feb4233377b4653f948d0ae4ac6ba7aa8396c345b292c6d4d0e93e28e48aa26"
 }
 func (d *RecoverableAcceptanceDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -9638,11 +14071,24 @@ func (d *RecoverableAcceptanceDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("wrong_mode")
 	case "CancelWork":
 		return DispatchError("wrong_mode")
+	case "SubmitSet":
+		return DispatchError("wrong_mode")
+	case "SubmitWithExtensions":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *RecoverableAcceptanceDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *RecoverableAcceptanceDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -9668,7 +14114,9 @@ func (d *RecoverableAcceptanceDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeGetHistoryWindow(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeGetHistoryWindow(h, args)
 		return serviceReply(v, payload, err)
 	case "Submit":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9681,7 +14129,9 @@ func (d *RecoverableAcceptanceDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeSubmit(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSubmit(h, args)
 		return serviceReply(v, payload, err)
 	case "Reconcile":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9694,7 +14144,9 @@ func (d *RecoverableAcceptanceDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReconcile(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReconcile(h, args)
 		return serviceReply(v, payload, err)
 	case "CancelWork":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -9707,13 +14159,45 @@ func (d *RecoverableAcceptanceDispatcher) ExchangeFrame(frame []byte) ([]byte, e
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeCancelWork(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeCancelWork(h, args)
+		return serviceReply(v, payload, err)
+	case "SubmitSet":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOARecoverableAcceptanceSubmitSetArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSubmitSet(h, args)
+		return serviceReply(v, payload, err)
+	case "SubmitWithExtensions":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOARecoverableAcceptanceSubmitWithExtensionsArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeSubmitWithExtensions(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *RecoverableAcceptanceDispatcher) invokeGetHistoryWindow(args *oaRecoverableAcceptanceGetHistoryWindowArguments) (payload Raw, err error) {
+func (d *RecoverableAcceptanceDispatcher) invokeGetHistoryWindow(h RecoverableAcceptance, args *oaRecoverableAcceptanceGetHistoryWindowArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9721,12 +14205,12 @@ func (d *RecoverableAcceptanceDispatcher) invokeGetHistoryWindow(args *oaRecover
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/acceptance@1", "GetHistoryWindow", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result HistoryWindow
-	result, err = d.Handler.GetHistoryWindow()
+	result, err = h.GetHistoryWindow()
 	if err != nil {
 		return
 	}
@@ -9746,7 +14230,7 @@ func (d *RecoverableAcceptanceDispatcher) invokeGetHistoryWindow(args *oaRecover
 	}
 	return
 }
-func (d *RecoverableAcceptanceDispatcher) invokeSubmit(args *oaRecoverableAcceptanceSubmitArguments) (payload Raw, err error) {
+func (d *RecoverableAcceptanceDispatcher) invokeSubmit(h RecoverableAcceptance, args *oaRecoverableAcceptanceSubmitArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9754,12 +14238,12 @@ func (d *RecoverableAcceptanceDispatcher) invokeSubmit(args *oaRecoverableAccept
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/acceptance@1", "Submit", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result AcceptanceResult
-	result, err = d.Handler.Submit(args.Submission)
+	result, err = h.Submit(args.Submission)
 	if err != nil {
 		return
 	}
@@ -9779,7 +14263,7 @@ func (d *RecoverableAcceptanceDispatcher) invokeSubmit(args *oaRecoverableAccept
 	}
 	return
 }
-func (d *RecoverableAcceptanceDispatcher) invokeReconcile(args *oaRecoverableAcceptanceReconcileArguments) (payload Raw, err error) {
+func (d *RecoverableAcceptanceDispatcher) invokeReconcile(h RecoverableAcceptance, args *oaRecoverableAcceptanceReconcileArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9787,12 +14271,12 @@ func (d *RecoverableAcceptanceDispatcher) invokeReconcile(args *oaRecoverableAcc
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/acceptance@1", "Reconcile", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result AcceptanceResult
-	result, err = d.Handler.Reconcile(args.Identity)
+	result, err = h.Reconcile(args.Identity)
 	if err != nil {
 		return
 	}
@@ -9812,7 +14296,7 @@ func (d *RecoverableAcceptanceDispatcher) invokeReconcile(args *oaRecoverableAcc
 	}
 	return
 }
-func (d *RecoverableAcceptanceDispatcher) invokeCancelWork(args *oaRecoverableAcceptanceCancelWorkArguments) (payload Raw, err error) {
+func (d *RecoverableAcceptanceDispatcher) invokeCancelWork(h RecoverableAcceptance, args *oaRecoverableAcceptanceCancelWorkArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -9820,12 +14304,12 @@ func (d *RecoverableAcceptanceDispatcher) invokeCancelWork(args *oaRecoverableAc
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/acceptance@1", "CancelWork", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result CancellationResult
-	result, err = d.Handler.CancelWork(args.Identity)
+	result, err = h.CancelWork(args.Identity)
 	if err != nil {
 		return
 	}
@@ -9845,12 +14329,81 @@ func (d *RecoverableAcceptanceDispatcher) invokeCancelWork(args *oaRecoverableAc
 	}
 	return
 }
+func (d *RecoverableAcceptanceDispatcher) invokeSubmitSet(h RecoverableAcceptance, args *oaRecoverableAcceptanceSubmitSetArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/acceptance@1", "SubmitSet", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result SetAcceptance
+	result, err = h.SubmitSet(args.JobSet)
+	if err != nil {
+		return
+	}
+	value := oaRecoverableAcceptanceSubmitSetResult{Value: result}
+	payload = Raw(encOARecoverableAcceptanceSubmitSetResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOARecoverableAcceptanceSubmitSetResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *RecoverableAcceptanceDispatcher) invokeSubmitWithExtensions(h RecoverableAcceptance, args *oaRecoverableAcceptanceSubmitWithExtensionsArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/acceptance@1", "SubmitWithExtensions", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result AcceptanceResult
+	result, err = h.SubmitWithExtensions(args.Request)
+	if err != nil {
+		return
+	}
+	value := oaRecoverableAcceptanceSubmitWithExtensionsResult{Value: result}
+	payload = Raw(encOARecoverableAcceptanceSubmitWithExtensionsResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOARecoverableAcceptanceSubmitWithExtensionsResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
 
 type OperationControl interface {
 	ObserveWork(identity RequestIdentity) (ObservationResult, error)
 	FollowWork(identity RequestIdentity, after string, waitMs int64) (WorkObservation, error)
 	ReadResult(identity RequestIdentity, offset, maxBytes int64) (ResultRead, error)
 	LinkResult(identity RequestIdentity, destination string) (ResultLink, error)
+	Children(parent RequestIdentity, cursor string) (InventoryPage, error)
+	Tree(identity RequestIdentity) (WorkTree, error)
+	FollowJob(identity RequestIdentity, after string, waitMs int64) (WorkObservation, error)
 }
 type OperationControlTransport interface {
 	FrameExchanger
@@ -9861,8 +14414,26 @@ func NewOperationControlClient(t OperationControlTransport) *OperationControlCli
 	return &OperationControlClient{transport: t}
 }
 
-type OperationControlDispatcher struct{ Handler OperationControl }
+type OperationControlDispatcher struct {
+	Handler OperationControl
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) OperationControl
+}
 
+func (d *OperationControlDispatcher) handler(ctx context.Context, v *oaServiceFrame) (OperationControl, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *OperationControlClient) WithContext(ctx context.Context) *OperationControlClient {
+	return &OperationControlClient{transport: withContext(c.transport, ctx)}
+}
 func (d *OperationControlDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -9881,6 +14452,12 @@ func (d *OperationControlDispatcher) RemoteMethodProfile(contract, method string
 	case "ReadResult":
 		return "local", true
 	case "LinkResult":
+		return "local", true
+	case "Children":
+		return "local", true
+	case "Tree":
+		return "local", true
+	case "FollowJob":
 		return "local", true
 	}
 	return "local", false
@@ -9902,7 +14479,7 @@ func (c *OperationControlClient) ObserveWork(identity RequestIdentity) (result O
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9944,7 +14521,7 @@ func (c *OperationControlClient) FollowWork(identity RequestIdentity, after stri
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10007,7 +14584,7 @@ func (c *OperationControlClient) ReadResult(identity RequestIdentity, offset, ma
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10049,7 +14626,7 @@ func (c *OperationControlClient) LinkResult(identity RequestIdentity, destinatio
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10073,6 +14650,153 @@ func (c *OperationControlClient) LinkResult(identity RequestIdentity, destinatio
 	}
 	result = decoded.Value
 	return
+}
+func (c *OperationControlClient) Children(parent RequestIdentity, cursor string) (result InventoryPage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaOperationControlChildrenArguments{Parent: parent, Cursor: cursor}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operations@1", Method: "Children", Arguments: Raw(encOAOperationControlChildrenArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaOperationControlChildrenResult
+	decoded, err = r.decodeOAOperationControlChildrenResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *OperationControlClient) Tree(identity RequestIdentity) (result WorkTree, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaOperationControlTreeArguments{Identity: identity}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operations@1", Method: "Tree", Arguments: Raw(encOAOperationControlTreeArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaOperationControlTreeResult
+	decoded, err = r.decodeOAOperationControlTreeResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *OperationControlClient) FollowJob(identity RequestIdentity, after string, waitMs int64) (result WorkObservation, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaOperationControlFollowJobArguments{Identity: identity, After: after, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operations@1", Method: "FollowJob", Arguments: Raw(encOAOperationControlFollowJobArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaOperationControlFollowJobResult
+	decoded, err = r.decodeOAOperationControlFollowJobResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+
+// FollowJobPages yields one bounded observation per request. A later range resumes
+// at the last successful cursor after an error; no call is retried inside a request.
+func (c *OperationControlClient) FollowJobPages(identity RequestIdentity, after string, waitMs int64) func(func(WorkObservation, error) bool) {
+	return func(_observeYield func(WorkObservation, error) bool) {
+		if waitMs < 0 || waitMs > 30000 {
+			var _observePage WorkObservation
+			_observeYield(_observePage, &ServiceError{Code: "invalid_request", Message: "observe wait_ms is 0..30000"})
+			return
+		}
+		for {
+			_observePage, _observeErr := c.FollowJob(identity, after, waitMs)
+			if _observeErr == nil {
+				after = _observePage.Next
+			}
+			if !_observeYield(_observePage, _observeErr) || _observeErr != nil {
+				return
+			}
+		}
+	}
 }
 
 // DescribeService is this dispatcher's service as abstraction.facade/endpoint@1 Describe lists it:
@@ -10103,7 +14827,7 @@ func (d *OperationControlDispatcher) ServiceContract() string { return "abstract
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *OperationControlDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:6af0b75fd6a83f8d3bc1122613d031426ef55811615771a35371a01b63dbff17"
+	return "sha256:81e3d3e24aed48464869646b9cb817a4e4c030b0ad6ea19b1edc74eb92f6ce5f"
 }
 func (d *OperationControlDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -10122,11 +14846,26 @@ func (d *OperationControlDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("wrong_mode")
 	case "LinkResult":
 		return DispatchError("wrong_mode")
+	case "Children":
+		return DispatchError("wrong_mode")
+	case "Tree":
+		return DispatchError("wrong_mode")
+	case "FollowJob":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *OperationControlDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *OperationControlDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -10152,7 +14891,9 @@ func (d *OperationControlDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObserveWork(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveWork(h, args)
 		return serviceReply(v, payload, err)
 	case "FollowWork":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10165,7 +14906,9 @@ func (d *OperationControlDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeFollowWork(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeFollowWork(h, args)
 		return serviceReply(v, payload, err)
 	case "ReadResult":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10178,7 +14921,9 @@ func (d *OperationControlDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeReadResult(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReadResult(h, args)
 		return serviceReply(v, payload, err)
 	case "LinkResult":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10191,13 +14936,60 @@ func (d *OperationControlDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeLinkResult(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeLinkResult(h, args)
+		return serviceReply(v, payload, err)
+	case "Children":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAOperationControlChildrenArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeChildren(h, args)
+		return serviceReply(v, payload, err)
+	case "Tree":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAOperationControlTreeArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeTree(h, args)
+		return serviceReply(v, payload, err)
+	case "FollowJob":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAOperationControlFollowJobArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeFollowJob(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *OperationControlDispatcher) invokeObserveWork(args *oaOperationControlObserveWorkArguments) (payload Raw, err error) {
+func (d *OperationControlDispatcher) invokeObserveWork(h OperationControl, args *oaOperationControlObserveWorkArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10205,12 +14997,12 @@ func (d *OperationControlDispatcher) invokeObserveWork(args *oaOperationControlO
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/operations@1", "ObserveWork", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ObservationResult
-	result, err = d.Handler.ObserveWork(args.Identity)
+	result, err = h.ObserveWork(args.Identity)
 	if err != nil {
 		return
 	}
@@ -10230,7 +15022,7 @@ func (d *OperationControlDispatcher) invokeObserveWork(args *oaOperationControlO
 	}
 	return
 }
-func (d *OperationControlDispatcher) invokeFollowWork(args *oaOperationControlFollowWorkArguments) (payload Raw, err error) {
+func (d *OperationControlDispatcher) invokeFollowWork(h OperationControl, args *oaOperationControlFollowWorkArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10238,12 +15030,12 @@ func (d *OperationControlDispatcher) invokeFollowWork(args *oaOperationControlFo
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/operations@1", "FollowWork", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result WorkObservation
-	result, err = d.Handler.FollowWork(args.Identity, args.After, args.WaitMs)
+	result, err = h.FollowWork(args.Identity, args.After, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -10263,7 +15055,7 @@ func (d *OperationControlDispatcher) invokeFollowWork(args *oaOperationControlFo
 	}
 	return
 }
-func (d *OperationControlDispatcher) invokeReadResult(args *oaOperationControlReadResultArguments) (payload Raw, err error) {
+func (d *OperationControlDispatcher) invokeReadResult(h OperationControl, args *oaOperationControlReadResultArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10271,12 +15063,12 @@ func (d *OperationControlDispatcher) invokeReadResult(args *oaOperationControlRe
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/operations@1", "ReadResult", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ResultRead
-	result, err = d.Handler.ReadResult(args.Identity, args.Offset, args.MaxBytes)
+	result, err = h.ReadResult(args.Identity, args.Offset, args.MaxBytes)
 	if err != nil {
 		return
 	}
@@ -10296,7 +15088,7 @@ func (d *OperationControlDispatcher) invokeReadResult(args *oaOperationControlRe
 	}
 	return
 }
-func (d *OperationControlDispatcher) invokeLinkResult(args *oaOperationControlLinkResultArguments) (payload Raw, err error) {
+func (d *OperationControlDispatcher) invokeLinkResult(h OperationControl, args *oaOperationControlLinkResultArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10304,12 +15096,12 @@ func (d *OperationControlDispatcher) invokeLinkResult(args *oaOperationControlLi
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/operations@1", "LinkResult", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ResultLink
-	result, err = d.Handler.LinkResult(args.Identity, args.Destination)
+	result, err = h.LinkResult(args.Identity, args.Destination)
 	if err != nil {
 		return
 	}
@@ -10329,9 +15121,109 @@ func (d *OperationControlDispatcher) invokeLinkResult(args *oaOperationControlLi
 	}
 	return
 }
+func (d *OperationControlDispatcher) invokeChildren(h OperationControl, args *oaOperationControlChildrenArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operations@1", "Children", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result InventoryPage
+	result, err = h.Children(args.Parent, args.Cursor)
+	if err != nil {
+		return
+	}
+	value := oaOperationControlChildrenResult{Value: result}
+	payload = Raw(encOAOperationControlChildrenResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAOperationControlChildrenResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *OperationControlDispatcher) invokeTree(h OperationControl, args *oaOperationControlTreeArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operations@1", "Tree", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result WorkTree
+	result, err = h.Tree(args.Identity)
+	if err != nil {
+		return
+	}
+	value := oaOperationControlTreeResult{Value: result}
+	payload = Raw(encOAOperationControlTreeResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAOperationControlTreeResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *OperationControlDispatcher) invokeFollowJob(h OperationControl, args *oaOperationControlFollowJobArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operations@1", "FollowJob", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result WorkObservation
+	result, err = h.FollowJob(args.Identity, args.After, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaOperationControlFollowJobResult{Value: result}
+	payload = Raw(encOAOperationControlFollowJobResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAOperationControlFollowJobResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
 
 type JobInventory interface {
 	ListWork(cursor string, limit int64) (InventoryPage, error)
+	ObserveInventory(after string, waitMs int64) (InventoryObservation, error)
 }
 type JobInventoryTransport interface {
 	FrameExchanger
@@ -10342,8 +15234,26 @@ func NewJobInventoryClient(t JobInventoryTransport) *JobInventoryClient {
 	return &JobInventoryClient{transport: t}
 }
 
-type JobInventoryDispatcher struct{ Handler JobInventory }
+type JobInventoryDispatcher struct {
+	Handler JobInventory
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) JobInventory
+}
 
+func (d *JobInventoryDispatcher) handler(ctx context.Context, v *oaServiceFrame) (JobInventory, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *JobInventoryClient) WithContext(ctx context.Context) *JobInventoryClient {
+	return &JobInventoryClient{transport: withContext(c.transport, ctx)}
+}
 func (d *JobInventoryDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -10356,6 +15266,8 @@ func (d *JobInventoryDispatcher) RemoteMethodProfile(contract, method string) (s
 	}
 	switch method {
 	case "ListWork":
+		return "local", true
+	case "ObserveInventory":
 		return "local", true
 	}
 	return "local", false
@@ -10377,7 +15289,7 @@ func (c *JobInventoryClient) ListWork(cursor string, limit int64) (result Invent
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10401,6 +15313,69 @@ func (c *JobInventoryClient) ListWork(cursor string, limit int64) (result Invent
 	}
 	result = decoded.Value
 	return
+}
+func (c *JobInventoryClient) ObserveInventory(after string, waitMs int64) (result InventoryObservation, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaJobInventoryObserveInventoryArguments{After: after, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/inventory@1", Method: "ObserveInventory", Arguments: Raw(encOAJobInventoryObserveInventoryArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaJobInventoryObserveInventoryResult
+	decoded, err = r.decodeOAJobInventoryObserveInventoryResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+
+// ObserveInventoryPages yields one bounded observation per request. A later range resumes
+// at the last successful cursor after an error; no call is retried inside a request.
+func (c *JobInventoryClient) ObserveInventoryPages(after string, waitMs int64) func(func(InventoryObservation, error) bool) {
+	return func(_observeYield func(InventoryObservation, error) bool) {
+		if waitMs < 0 || waitMs > 30000 {
+			var _observePage InventoryObservation
+			_observeYield(_observePage, &ServiceError{Code: "invalid_request", Message: "observe wait_ms is 0..30000"})
+			return
+		}
+		for {
+			_observePage, _observeErr := c.ObserveInventory(after, waitMs)
+			if _observeErr == nil {
+				after = _observePage.Next
+			}
+			if !_observeYield(_observePage, _observeErr) || _observeErr != nil {
+				return
+			}
+		}
+	}
 }
 
 // DescribeService is this dispatcher's service as abstraction.facade/endpoint@1 Describe lists it:
@@ -10431,7 +15406,7 @@ func (d *JobInventoryDispatcher) ServiceContract() string { return "abstraction.
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *JobInventoryDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:07cb9fe71e772df6307637a1b8ac3fa0a2b02dd7971f67a85e637965de0993f2"
+	return "sha256:6c449eaf0b7594e200158b36bc8b3ca62b77799c263c4155c89cddd45d835018"
 }
 func (d *JobInventoryDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -10444,11 +15419,22 @@ func (d *JobInventoryDispatcher) WriteFrame(frame []byte) error {
 	switch v.Method {
 	case "ListWork":
 		return DispatchError("wrong_mode")
+	case "ObserveInventory":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *JobInventoryDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *JobInventoryDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -10474,13 +15460,30 @@ func (d *JobInventoryDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListWork(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListWork(h, args)
+		return serviceReply(v, payload, err)
+	case "ObserveInventory":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAJobInventoryObserveInventoryArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveInventory(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *JobInventoryDispatcher) invokeListWork(args *oaJobInventoryListWorkArguments) (payload Raw, err error) {
+func (d *JobInventoryDispatcher) invokeListWork(h JobInventory, args *oaJobInventoryListWorkArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10488,12 +15491,12 @@ func (d *JobInventoryDispatcher) invokeListWork(args *oaJobInventoryListWorkArgu
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/inventory@1", "ListWork", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result InventoryPage
-	result, err = d.Handler.ListWork(args.Cursor, args.Limit)
+	result, err = h.ListWork(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -10513,10 +15516,48 @@ func (d *JobInventoryDispatcher) invokeListWork(args *oaJobInventoryListWorkArgu
 	}
 	return
 }
+func (d *JobInventoryDispatcher) invokeObserveInventory(h JobInventory, args *oaJobInventoryObserveInventoryArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/inventory@1", "ObserveInventory", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result InventoryObservation
+	result, err = h.ObserveInventory(args.After, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaJobInventoryObserveInventoryResult{Value: result}
+	payload = Raw(encOAJobInventoryObserveInventoryResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAJobInventoryObserveInventoryResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
 
 type JobOperator interface {
 	ListAccountWork(cursor string, limit int64) (InventoryPage, error)
 	CancelOperation(operationID string) (OperatorCancellation, error)
+	ListAccountUnits(cursor string, limit int64) (WorkUnitPage, error)
+	ReadAccountUnit(operationID string) (WorkTree, error)
+	PauseOperation(operationID string) (OperatorIntent, error)
+	ResumeOperation(operationID string) (OperatorIntent, error)
+	ObserveAccountInventory(after string, waitMs int64) (InventoryObservation, error)
 }
 type JobOperatorTransport interface {
 	FrameExchanger
@@ -10527,8 +15568,26 @@ func NewJobOperatorClient(t JobOperatorTransport) *JobOperatorClient {
 	return &JobOperatorClient{transport: t}
 }
 
-type JobOperatorDispatcher struct{ Handler JobOperator }
+type JobOperatorDispatcher struct {
+	Handler JobOperator
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) JobOperator
+}
 
+func (d *JobOperatorDispatcher) handler(ctx context.Context, v *oaServiceFrame) (JobOperator, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *JobOperatorClient) WithContext(ctx context.Context) *JobOperatorClient {
+	return &JobOperatorClient{transport: withContext(c.transport, ctx)}
+}
 func (d *JobOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -10543,6 +15602,16 @@ func (d *JobOperatorDispatcher) RemoteMethodProfile(contract, method string) (st
 	case "ListAccountWork":
 		return "local", true
 	case "CancelOperation":
+		return "local", true
+	case "ListAccountUnits":
+		return "local", true
+	case "ReadAccountUnit":
+		return "local", true
+	case "PauseOperation":
+		return "local", true
+	case "ResumeOperation":
+		return "local", true
+	case "ObserveAccountInventory":
 		return "local", true
 	}
 	return "local", false
@@ -10564,7 +15633,7 @@ func (c *JobOperatorClient) ListAccountWork(cursor string, limit int64) (result 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10606,7 +15675,7 @@ func (c *JobOperatorClient) CancelOperation(operationID string) (result Operator
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10630,6 +15699,237 @@ func (c *JobOperatorClient) CancelOperation(operationID string) (result Operator
 	}
 	result = decoded.Value
 	return
+}
+func (c *JobOperatorClient) ListAccountUnits(cursor string, limit int64) (result WorkUnitPage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaJobOperatorListAccountUnitsArguments{Cursor: cursor, Limit: limit}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operator@1", Method: "ListAccountUnits", Arguments: Raw(encOAJobOperatorListAccountUnitsArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaJobOperatorListAccountUnitsResult
+	decoded, err = r.decodeOAJobOperatorListAccountUnitsResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *JobOperatorClient) ReadAccountUnit(operationID string) (result WorkTree, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaJobOperatorReadAccountUnitArguments{OperationID: operationID}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operator@1", Method: "ReadAccountUnit", Arguments: Raw(encOAJobOperatorReadAccountUnitArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaJobOperatorReadAccountUnitResult
+	decoded, err = r.decodeOAJobOperatorReadAccountUnitResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *JobOperatorClient) PauseOperation(operationID string) (result OperatorIntent, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaJobOperatorPauseOperationArguments{OperationID: operationID}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operator@1", Method: "PauseOperation", Arguments: Raw(encOAJobOperatorPauseOperationArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaJobOperatorPauseOperationResult
+	decoded, err = r.decodeOAJobOperatorPauseOperationResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *JobOperatorClient) ResumeOperation(operationID string) (result OperatorIntent, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaJobOperatorResumeOperationArguments{OperationID: operationID}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operator@1", Method: "ResumeOperation", Arguments: Raw(encOAJobOperatorResumeOperationArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaJobOperatorResumeOperationResult
+	decoded, err = r.decodeOAJobOperatorResumeOperationResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *JobOperatorClient) ObserveAccountInventory(after string, waitMs int64) (result InventoryObservation, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaJobOperatorObserveAccountInventoryArguments{After: after, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.job/operator@1", Method: "ObserveAccountInventory", Arguments: Raw(encOAJobOperatorObserveAccountInventoryArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaJobOperatorObserveAccountInventoryResult
+	decoded, err = r.decodeOAJobOperatorObserveAccountInventoryResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+
+// ObserveAccountInventoryPages yields one bounded observation per request. A later range resumes
+// at the last successful cursor after an error; no call is retried inside a request.
+func (c *JobOperatorClient) ObserveAccountInventoryPages(after string, waitMs int64) func(func(InventoryObservation, error) bool) {
+	return func(_observeYield func(InventoryObservation, error) bool) {
+		if waitMs < 0 || waitMs > 30000 {
+			var _observePage InventoryObservation
+			_observeYield(_observePage, &ServiceError{Code: "invalid_request", Message: "observe wait_ms is 0..30000"})
+			return
+		}
+		for {
+			_observePage, _observeErr := c.ObserveAccountInventory(after, waitMs)
+			if _observeErr == nil {
+				after = _observePage.Next
+			}
+			if !_observeYield(_observePage, _observeErr) || _observeErr != nil {
+				return
+			}
+		}
+	}
 }
 
 // DescribeService is this dispatcher's service as abstraction.facade/endpoint@1 Describe lists it:
@@ -10660,7 +15960,7 @@ func (d *JobOperatorDispatcher) ServiceContract() string { return "abstraction.j
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *JobOperatorDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:7814475130eec25de9881cfef5bdf0139e5818bba5bd8e3f1d2dfd7982a9d187"
+	return "sha256:3d2eca30967f241147ea02abefcf31b196ecd49d488b7166a3739189e38f5d38"
 }
 func (d *JobOperatorDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -10675,11 +15975,30 @@ func (d *JobOperatorDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("wrong_mode")
 	case "CancelOperation":
 		return DispatchError("wrong_mode")
+	case "ListAccountUnits":
+		return DispatchError("wrong_mode")
+	case "ReadAccountUnit":
+		return DispatchError("wrong_mode")
+	case "PauseOperation":
+		return DispatchError("wrong_mode")
+	case "ResumeOperation":
+		return DispatchError("wrong_mode")
+	case "ObserveAccountInventory":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *JobOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *JobOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -10705,7 +16024,9 @@ func (d *JobOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeListAccountWork(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListAccountWork(h, args)
 		return serviceReply(v, payload, err)
 	case "CancelOperation":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10718,13 +16039,90 @@ func (d *JobOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeCancelOperation(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeCancelOperation(h, args)
+		return serviceReply(v, payload, err)
+	case "ListAccountUnits":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAJobOperatorListAccountUnitsArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeListAccountUnits(h, args)
+		return serviceReply(v, payload, err)
+	case "ReadAccountUnit":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAJobOperatorReadAccountUnitArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeReadAccountUnit(h, args)
+		return serviceReply(v, payload, err)
+	case "PauseOperation":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAJobOperatorPauseOperationArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokePauseOperation(h, args)
+		return serviceReply(v, payload, err)
+	case "ResumeOperation":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAJobOperatorResumeOperationArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeResumeOperation(h, args)
+		return serviceReply(v, payload, err)
+	case "ObserveAccountInventory":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAJobOperatorObserveAccountInventoryArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveAccountInventory(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *JobOperatorDispatcher) invokeListAccountWork(args *oaJobOperatorListAccountWorkArguments) (payload Raw, err error) {
+func (d *JobOperatorDispatcher) invokeListAccountWork(h JobOperator, args *oaJobOperatorListAccountWorkArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10732,12 +16130,12 @@ func (d *JobOperatorDispatcher) invokeListAccountWork(args *oaJobOperatorListAcc
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/operator@1", "ListAccountWork", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result InventoryPage
-	result, err = d.Handler.ListAccountWork(args.Cursor, args.Limit)
+	result, err = h.ListAccountWork(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -10757,7 +16155,7 @@ func (d *JobOperatorDispatcher) invokeListAccountWork(args *oaJobOperatorListAcc
 	}
 	return
 }
-func (d *JobOperatorDispatcher) invokeCancelOperation(args *oaJobOperatorCancelOperationArguments) (payload Raw, err error) {
+func (d *JobOperatorDispatcher) invokeCancelOperation(h JobOperator, args *oaJobOperatorCancelOperationArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10765,12 +16163,12 @@ func (d *JobOperatorDispatcher) invokeCancelOperation(args *oaJobOperatorCancelO
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.job/operator@1", "CancelOperation", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result OperatorCancellation
-	result, err = d.Handler.CancelOperation(args.OperationID)
+	result, err = h.CancelOperation(args.OperationID)
 	if err != nil {
 		return
 	}
@@ -10790,6 +16188,181 @@ func (d *JobOperatorDispatcher) invokeCancelOperation(args *oaJobOperatorCancelO
 	}
 	return
 }
+func (d *JobOperatorDispatcher) invokeListAccountUnits(h JobOperator, args *oaJobOperatorListAccountUnitsArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operator@1", "ListAccountUnits", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result WorkUnitPage
+	result, err = h.ListAccountUnits(args.Cursor, args.Limit)
+	if err != nil {
+		return
+	}
+	value := oaJobOperatorListAccountUnitsResult{Value: result}
+	payload = Raw(encOAJobOperatorListAccountUnitsResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAJobOperatorListAccountUnitsResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *JobOperatorDispatcher) invokeReadAccountUnit(h JobOperator, args *oaJobOperatorReadAccountUnitArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operator@1", "ReadAccountUnit", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result WorkTree
+	result, err = h.ReadAccountUnit(args.OperationID)
+	if err != nil {
+		return
+	}
+	value := oaJobOperatorReadAccountUnitResult{Value: result}
+	payload = Raw(encOAJobOperatorReadAccountUnitResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAJobOperatorReadAccountUnitResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *JobOperatorDispatcher) invokePauseOperation(h JobOperator, args *oaJobOperatorPauseOperationArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operator@1", "PauseOperation", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result OperatorIntent
+	result, err = h.PauseOperation(args.OperationID)
+	if err != nil {
+		return
+	}
+	value := oaJobOperatorPauseOperationResult{Value: result}
+	payload = Raw(encOAJobOperatorPauseOperationResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAJobOperatorPauseOperationResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *JobOperatorDispatcher) invokeResumeOperation(h JobOperator, args *oaJobOperatorResumeOperationArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operator@1", "ResumeOperation", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result OperatorIntent
+	result, err = h.ResumeOperation(args.OperationID)
+	if err != nil {
+		return
+	}
+	value := oaJobOperatorResumeOperationResult{Value: result}
+	payload = Raw(encOAJobOperatorResumeOperationResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAJobOperatorResumeOperationResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *JobOperatorDispatcher) invokeObserveAccountInventory(h JobOperator, args *oaJobOperatorObserveAccountInventoryArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.job/operator@1", "ObserveAccountInventory", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result InventoryObservation
+	result, err = h.ObserveAccountInventory(args.After, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaJobOperatorObserveAccountInventoryResult{Value: result}
+	payload = Raw(encOAJobOperatorObserveAccountInventoryResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAJobOperatorObserveAccountInventoryResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+
+// NewIdempotencyKey returns a fresh key for the keyed methods of abstraction.job/acceptance@1: 32 base64url characters from 24 random bytes.
+// Keep the key to retry the same request; a new operation needs a new key.
+func NewIdempotencyKey() (string, error) {
+	var nonce [24]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(nonce[:]), nil
+}
 
 func DecodeRequestIdentityAt(in []byte,depth,limit int)(*RequestIdentity,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeRequestIdentity();return v,r.pos,e}
 func EncodeRequestIdentityAt(v *RequestIdentity,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encRequestIdentity(nil,v,depth);if _,_,e:=DecodeRequestIdentityAt(out,depth,64);e!=nil{panic(e)};return out}
@@ -10800,6 +16373,11 @@ func DecodeSubmissionAt(in []byte,depth,limit int)(*Submission,int,error){r:=&re
 func EncodeSubmissionAt(v *Submission,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSubmission(nil,v,depth);if _,_,e:=DecodeSubmissionAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeSubmission(v *Submission)[]byte{return append(EncodeSubmissionAt(v,0),"\n"...)}
 func DecodeSubmission(in []byte)(*Submission,error){v,n,e:=DecodeSubmissionAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSubmissionWithExtensionsAt(in []byte,depth,limit int)(*SubmissionWithExtensions,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSubmissionWithExtensions();return v,r.pos,e}
+func EncodeSubmissionWithExtensionsAt(v *SubmissionWithExtensions,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSubmissionWithExtensions(nil,v,depth);if _,_,e:=DecodeSubmissionWithExtensionsAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSubmissionWithExtensions(v *SubmissionWithExtensions)[]byte{return append(EncodeSubmissionWithExtensionsAt(v,0),"\n"...)}
+func DecodeSubmissionWithExtensions(in []byte)(*SubmissionWithExtensions,error){v,n,e:=DecodeSubmissionWithExtensionsAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
 func DecodeReceiptAt(in []byte,depth,limit int)(*Receipt,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeReceipt();return v,r.pos,e}
 func EncodeReceiptAt(v *Receipt,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encReceipt(nil,v,depth);if _,_,e:=DecodeReceiptAt(out,depth,64);e!=nil{panic(e)};return out}
@@ -10820,6 +16398,21 @@ func DecodeCancellationResultAt(in []byte,depth,limit int)(*CancellationResult,i
 func EncodeCancellationResultAt(v *CancellationResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encCancellationResult(nil,v,depth);if _,_,e:=DecodeCancellationResultAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeCancellationResult(v *CancellationResult)[]byte{return append(EncodeCancellationResultAt(v,0),"\n"...)}
 func DecodeCancellationResult(in []byte)(*CancellationResult,error){v,n,e:=DecodeCancellationResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSetMemberAt(in []byte,depth,limit int)(*SetMember,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSetMember();return v,r.pos,e}
+func EncodeSetMemberAt(v *SetMember,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSetMember(nil,v,depth);if _,_,e:=DecodeSetMemberAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSetMember(v *SetMember)[]byte{return append(EncodeSetMemberAt(v,0),"\n"...)}
+func DecodeSetMember(in []byte)(*SetMember,error){v,n,e:=DecodeSetMemberAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeJobSetAt(in []byte,depth,limit int)(*JobSet,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeJobSet();return v,r.pos,e}
+func EncodeJobSetAt(v *JobSet,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encJobSet(nil,v,depth);if _,_,e:=DecodeJobSetAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeJobSet(v *JobSet)[]byte{return append(EncodeJobSetAt(v,0),"\n"...)}
+func DecodeJobSet(in []byte)(*JobSet,error){v,n,e:=DecodeJobSetAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeSetAcceptanceAt(in []byte,depth,limit int)(*SetAcceptance,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeSetAcceptance();return v,r.pos,e}
+func EncodeSetAcceptanceAt(v *SetAcceptance,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encSetAcceptance(nil,v,depth);if _,_,e:=DecodeSetAcceptanceAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeSetAcceptance(v *SetAcceptance)[]byte{return append(EncodeSetAcceptanceAt(v,0),"\n"...)}
+func DecodeSetAcceptance(in []byte)(*SetAcceptance,error){v,n,e:=DecodeSetAcceptanceAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
 func DecodeWorkProgressAt(in []byte,depth,limit int)(*WorkProgress,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeWorkProgress();return v,r.pos,e}
 func EncodeWorkProgressAt(v *WorkProgress,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encWorkProgress(nil,v,depth);if _,_,e:=DecodeWorkProgressAt(out,depth,64);e!=nil{panic(e)};return out}
@@ -10861,12 +16454,42 @@ func EncodeWorkObservationAt(v *WorkObservation,depth int)[]byte{if depth<0||dep
 func EncodeWorkObservation(v *WorkObservation)[]byte{return append(EncodeWorkObservationAt(v,0),"\n"...)}
 func DecodeWorkObservation(in []byte)(*WorkObservation,error){v,n,e:=DecodeWorkObservationAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
+func DecodeTreeNodeAt(in []byte,depth,limit int)(*TreeNode,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeTreeNode();return v,r.pos,e}
+func EncodeTreeNodeAt(v *TreeNode,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encTreeNode(nil,v,depth);if _,_,e:=DecodeTreeNodeAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeTreeNode(v *TreeNode)[]byte{return append(EncodeTreeNodeAt(v,0),"\n"...)}
+func DecodeTreeNode(in []byte)(*TreeNode,error){v,n,e:=DecodeTreeNodeAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeWorkTreeAt(in []byte,depth,limit int)(*WorkTree,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeWorkTree();return v,r.pos,e}
+func EncodeWorkTreeAt(v *WorkTree,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encWorkTree(nil,v,depth);if _,_,e:=DecodeWorkTreeAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeWorkTree(v *WorkTree)[]byte{return append(EncodeWorkTreeAt(v,0),"\n"...)}
+func DecodeWorkTree(in []byte)(*WorkTree,error){v,n,e:=DecodeWorkTreeAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
 func DecodeInventoryPageAt(in []byte,depth,limit int)(*InventoryPage,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeInventoryPage();return v,r.pos,e}
 func EncodeInventoryPageAt(v *InventoryPage,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encInventoryPage(nil,v,depth);if _,_,e:=DecodeInventoryPageAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeInventoryPage(v *InventoryPage)[]byte{return append(EncodeInventoryPageAt(v,0),"\n"...)}
 func DecodeInventoryPage(in []byte)(*InventoryPage,error){v,n,e:=DecodeInventoryPageAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
+func DecodeInventoryObservationAt(in []byte,depth,limit int)(*InventoryObservation,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeInventoryObservation();return v,r.pos,e}
+func EncodeInventoryObservationAt(v *InventoryObservation,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encInventoryObservation(nil,v,depth);if _,_,e:=DecodeInventoryObservationAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeInventoryObservation(v *InventoryObservation)[]byte{return append(EncodeInventoryObservationAt(v,0),"\n"...)}
+func DecodeInventoryObservation(in []byte)(*InventoryObservation,error){v,n,e:=DecodeInventoryObservationAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
 func DecodeOperatorCancellationAt(in []byte,depth,limit int)(*OperatorCancellation,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeOperatorCancellation();return v,r.pos,e}
 func EncodeOperatorCancellationAt(v *OperatorCancellation,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encOperatorCancellation(nil,v,depth);if _,_,e:=DecodeOperatorCancellationAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeOperatorCancellation(v *OperatorCancellation)[]byte{return append(EncodeOperatorCancellationAt(v,0),"\n"...)}
 func DecodeOperatorCancellation(in []byte)(*OperatorCancellation,error){v,n,e:=DecodeOperatorCancellationAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeOperatorIntentAt(in []byte,depth,limit int)(*OperatorIntent,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeOperatorIntent();return v,r.pos,e}
+func EncodeOperatorIntentAt(v *OperatorIntent,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encOperatorIntent(nil,v,depth);if _,_,e:=DecodeOperatorIntentAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeOperatorIntent(v *OperatorIntent)[]byte{return append(EncodeOperatorIntentAt(v,0),"\n"...)}
+func DecodeOperatorIntent(in []byte)(*OperatorIntent,error){v,n,e:=DecodeOperatorIntentAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeWorkUnitAt(in []byte,depth,limit int)(*WorkUnit,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeWorkUnit();return v,r.pos,e}
+func EncodeWorkUnitAt(v *WorkUnit,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encWorkUnit(nil,v,depth);if _,_,e:=DecodeWorkUnitAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeWorkUnit(v *WorkUnit)[]byte{return append(EncodeWorkUnitAt(v,0),"\n"...)}
+func DecodeWorkUnit(in []byte)(*WorkUnit,error){v,n,e:=DecodeWorkUnitAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeWorkUnitPageAt(in []byte,depth,limit int)(*WorkUnitPage,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeWorkUnitPage();return v,r.pos,e}
+func EncodeWorkUnitPageAt(v *WorkUnitPage,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encWorkUnitPage(nil,v,depth);if _,_,e:=DecodeWorkUnitPageAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeWorkUnitPage(v *WorkUnitPage)[]byte{return append(EncodeWorkUnitPageAt(v,0),"\n"...)}
+func DecodeWorkUnitPage(in []byte)(*WorkUnitPage,error){v,n,e:=DecodeWorkUnitPageAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}

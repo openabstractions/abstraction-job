@@ -4,10 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // Notice is the present of one kind's jobs, and whether it has stopped moving.
@@ -35,17 +32,13 @@ type Subscription interface {
 }
 
 // Watchable is an optional capability: a binding that can say when something
-// changed instead of being asked. The file binding cannot — filesystem
-// notification is per-OS, misses events under load, and does not exist over
-// the SMB mount a NAS store lives on — so Watch falls back to asking, and the
-// fallback is visible rather than hidden: only the latency differs.
+// changed instead of being asked. FileStore is one: its writes in this process
+// announce themselves, and another process's writes reach it through the
+// record folder's notification (changes.go). A store with neither is read
+// when a caller asks for a fresh observation.
 type Watchable interface {
 	Subscribe(kind string) (Subscription, error)
 }
-
-// pollEvery is fast enough that a person clicking pause sees it, slow enough
-// that a store on a network share is not being hammered.
-const pollEvery = 750 * time.Millisecond
 
 // Watch is WatchQuiet without a budget: it reports change and never silence.
 func Watch(s Store, kind string) Subscription { return WatchQuiet(s, kind, 0) }
@@ -57,69 +50,16 @@ func Watch(s Store, kind string) Subscription { return WatchQuiet(s, kind, 0) }
 // selecting on Kind, which this layer owns, is what keeps Spec, which it does
 // not, opaque.
 func WatchQuiet(s Store, kind string, budget time.Duration) Subscription {
+	if c, ok := s.(changing); ok {
+		return watchChanges(s, kind, budget, c.WatchChanges())
+	}
 	if w, ok := s.(Watchable); ok {
 		if sub, err := w.Subscribe(kind); err == nil {
 			return sub
 		}
 	}
-	every := pollEvery
-	if budget > 0 && budget < every {
-		every = budget
-	}
-	read := func() ([]*Record, string, error) {
-		all, err := s.List()
-		if err != nil {
-			return nil, "", err
-		}
-		mine := make([]*Record, 0, len(all))
-		for _, r := range all {
-			if r.Kind == kind {
-				mine = append(mine, r)
-			}
-		}
-		return mine, fingerprint(mine), nil
-	}
-	return &watcher{sub: watch.Poll(read, every, budget), ch: make(chan []*Record, 1)}
+	return watchChanges(s, kind, budget, WatchChanges(s))
 }
-
-type watcher struct {
-	sub  *watch.Subscription[[]*Record]
-	ch   chan []*Record
-	once sync.Once
-}
-
-func (w *watcher) Records() []*Record { return snapshotOf(w.sub.Current()) }
-
-func (w *watcher) Next(ctx context.Context) (Notice, error) {
-	n, err := w.sub.Next(ctx)
-	return Notice{Records: snapshotOf(n.Now), Quiet: n.Quiet, Silence: n.Silence, Unavailable: n.Unavailable, Unread: n.Unread}, err
-}
-
-func (w *watcher) Changes() <-chan []*Record {
-	w.once.Do(func() { go w.forward() })
-	return w.ch
-}
-
-// forward reports nothing during an outage (WATCH-U1); the notice that ends it
-// carries any change made meanwhile, the first snapshot included.
-func (w *watcher) forward() {
-	for {
-		n, err := w.sub.Next(context.Background())
-		if err != nil {
-			return
-		}
-		if n.Quiet || n.Unavailable {
-			continue
-		}
-		select {
-		case <-w.ch:
-		default:
-		}
-		w.ch <- snapshotOf(n.Now)
-	}
-}
-
-func (w *watcher) Close() error { return w.sub.Close() }
 
 func snapshotOf(rs []*Record) []*Record {
 	out := make([]*Record, len(rs))

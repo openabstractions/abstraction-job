@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -10,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }
 
 namespace abstraction::job::acceptance {
 
@@ -110,6 +114,35 @@ inline constexpr bool operator!=(std::string_view name, CancellationOutcome valu
 
 inline const std::vector<std::string> kCancellationOutcomeNames = {"requested", "already_terminal", "unknown", "forbidden", "unsupported", "unavailable"};
 
+enum class DependencyOn : std::int32_t {
+    Complete = 1,
+    Terminal = 2,
+};
+
+// The member's name on the wire; empty for a value that names no member.
+inline constexpr std::string_view wire_name(DependencyOn value) {
+    switch (value) {
+        case DependencyOn::Complete: return "complete";
+        case DependencyOn::Terminal: return "terminal";
+    }
+    return {};
+}
+
+// The member a wire name spells; empty for a name this vocabulary refuses.
+inline std::optional<DependencyOn> parse_dependency_on(std::string_view name) {
+    if (name == "complete") return DependencyOn::Complete;
+    if (name == "terminal") return DependencyOn::Terminal;
+    return std::nullopt;
+}
+
+// A member equals its wire name, so code holding the contract's word compares directly.
+inline constexpr bool operator==(DependencyOn value, std::string_view name) { return wire_name(value) == name; }
+inline constexpr bool operator!=(DependencyOn value, std::string_view name) { return wire_name(value) != name; }
+inline constexpr bool operator==(std::string_view name, DependencyOn value) { return wire_name(value) == name; }
+inline constexpr bool operator!=(std::string_view name, DependencyOn value) { return wire_name(value) != name; }
+
+inline const std::vector<std::string> kDependencyOnNames = {"complete", "terminal"};
+
 enum class WorkState : std::int32_t {
     Pending = 1,
     Running = 2,
@@ -183,7 +216,7 @@ inline constexpr bool operator!=(std::string_view name, FailureClass value) { re
 
 inline const std::vector<std::string> kFailureClassNames = {"retryable", "permanent", "unknown"};
 
-inline const std::vector<std::string> kFailureCauseNames = {"other", "digest_mismatch", "oversize", "short_transfer", "unauthorized", "not_found", "refused", "server_error", "transport", "result_lost", "credential"};
+inline const std::vector<std::string> kFailureCauseNames = {"other", "digest_mismatch", "oversize", "short_transfer", "unauthorized", "not_found", "refused", "server_error", "transport", "result_lost", "credential", "dependency"};
 inline constexpr std::string_view kFailureCauseOther = "other";
 inline constexpr std::string_view kFailureCauseDigestMismatch = "digest_mismatch";
 inline constexpr std::string_view kFailureCauseOversize = "oversize";
@@ -195,6 +228,7 @@ inline constexpr std::string_view kFailureCauseServerError = "server_error";
 inline constexpr std::string_view kFailureCauseTransport = "transport";
 inline constexpr std::string_view kFailureCauseResultLost = "result_lost";
 inline constexpr std::string_view kFailureCauseCredential = "credential";
+inline constexpr std::string_view kFailureCauseDependency = "dependency";
 
 enum class ObservationOutcome : std::int32_t {
     Observed = 1,
@@ -451,6 +485,47 @@ inline constexpr bool operator!=(std::string_view name, InventoryOutcome value) 
 
 inline const std::vector<std::string> kInventoryOutcomeNames = {"page", "gap", "forbidden", "invalid", "unavailable"};
 
+enum class InventoryObservationOutcome : std::int32_t {
+    Changed = 1,
+    Unchanged = 2,
+    Gap = 3,
+    Forbidden = 4,
+    Unavailable = 5,
+    Invalid = 6,
+};
+
+// The member's name on the wire; empty for a value that names no member.
+inline constexpr std::string_view wire_name(InventoryObservationOutcome value) {
+    switch (value) {
+        case InventoryObservationOutcome::Changed: return "changed";
+        case InventoryObservationOutcome::Unchanged: return "unchanged";
+        case InventoryObservationOutcome::Gap: return "gap";
+        case InventoryObservationOutcome::Forbidden: return "forbidden";
+        case InventoryObservationOutcome::Unavailable: return "unavailable";
+        case InventoryObservationOutcome::Invalid: return "invalid";
+    }
+    return {};
+}
+
+// The member a wire name spells; empty for a name this vocabulary refuses.
+inline std::optional<InventoryObservationOutcome> parse_inventory_observation_outcome(std::string_view name) {
+    if (name == "changed") return InventoryObservationOutcome::Changed;
+    if (name == "unchanged") return InventoryObservationOutcome::Unchanged;
+    if (name == "gap") return InventoryObservationOutcome::Gap;
+    if (name == "forbidden") return InventoryObservationOutcome::Forbidden;
+    if (name == "unavailable") return InventoryObservationOutcome::Unavailable;
+    if (name == "invalid") return InventoryObservationOutcome::Invalid;
+    return std::nullopt;
+}
+
+// A member equals its wire name, so code holding the contract's word compares directly.
+inline constexpr bool operator==(InventoryObservationOutcome value, std::string_view name) { return wire_name(value) == name; }
+inline constexpr bool operator!=(InventoryObservationOutcome value, std::string_view name) { return wire_name(value) != name; }
+inline constexpr bool operator==(std::string_view name, InventoryObservationOutcome value) { return wire_name(value) == name; }
+inline constexpr bool operator!=(std::string_view name, InventoryObservationOutcome value) { return wire_name(value) != name; }
+
+inline const std::vector<std::string> kInventoryObservationOutcomeNames = {"changed", "unchanged", "gap", "forbidden", "unavailable", "invalid"};
+
 enum class OperatorCancellationOutcome : std::int32_t {
     Requested = 1,
     AlreadyTerminal = 2,
@@ -492,13 +567,61 @@ inline constexpr bool operator!=(std::string_view name, OperatorCancellationOutc
 
 inline const std::vector<std::string> kOperatorCancellationOutcomeNames = {"requested", "already_terminal", "unknown", "forbidden", "invalid", "unavailable"};
 
-inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "forbidden"};
+enum class OperatorIntentOutcome : std::int32_t {
+    Requested = 1,
+    AlreadyTerminal = 2,
+    CancelRequested = 3,
+    Unsupported = 4,
+    Unknown = 5,
+    Forbidden = 6,
+    Invalid = 7,
+    Unavailable = 8,
+};
+
+// The member's name on the wire; empty for a value that names no member.
+inline constexpr std::string_view wire_name(OperatorIntentOutcome value) {
+    switch (value) {
+        case OperatorIntentOutcome::Requested: return "requested";
+        case OperatorIntentOutcome::AlreadyTerminal: return "already_terminal";
+        case OperatorIntentOutcome::CancelRequested: return "cancel_requested";
+        case OperatorIntentOutcome::Unsupported: return "unsupported";
+        case OperatorIntentOutcome::Unknown: return "unknown";
+        case OperatorIntentOutcome::Forbidden: return "forbidden";
+        case OperatorIntentOutcome::Invalid: return "invalid";
+        case OperatorIntentOutcome::Unavailable: return "unavailable";
+    }
+    return {};
+}
+
+// The member a wire name spells; empty for a name this vocabulary refuses.
+inline std::optional<OperatorIntentOutcome> parse_operator_intent_outcome(std::string_view name) {
+    if (name == "requested") return OperatorIntentOutcome::Requested;
+    if (name == "already_terminal") return OperatorIntentOutcome::AlreadyTerminal;
+    if (name == "cancel_requested") return OperatorIntentOutcome::CancelRequested;
+    if (name == "unsupported") return OperatorIntentOutcome::Unsupported;
+    if (name == "unknown") return OperatorIntentOutcome::Unknown;
+    if (name == "forbidden") return OperatorIntentOutcome::Forbidden;
+    if (name == "invalid") return OperatorIntentOutcome::Invalid;
+    if (name == "unavailable") return OperatorIntentOutcome::Unavailable;
+    return std::nullopt;
+}
+
+// A member equals its wire name, so code holding the contract's word compares directly.
+inline constexpr bool operator==(OperatorIntentOutcome value, std::string_view name) { return wire_name(value) == name; }
+inline constexpr bool operator!=(OperatorIntentOutcome value, std::string_view name) { return wire_name(value) != name; }
+inline constexpr bool operator==(std::string_view name, OperatorIntentOutcome value) { return wire_name(value) == name; }
+inline constexpr bool operator!=(std::string_view name, OperatorIntentOutcome value) { return wire_name(value) != name; }
+
+inline const std::vector<std::string> kOperatorIntentOutcomeNames = {"requested", "already_terminal", "cancel_requested", "unsupported", "unknown", "forbidden", "invalid", "unavailable"};
+
+inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "internal", "forbidden"};
 inline constexpr std::string_view kServiceErrorCodeHandlerError = "handler_error";
 inline constexpr std::string_view kServiceErrorCodeInvalidResult = "invalid_result";
 inline constexpr std::string_view kServiceErrorCodeUnknownVersion = "unknown_version";
 inline constexpr std::string_view kServiceErrorCodeUnknownService = "unknown_service";
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod = "unknown_method";
 inline constexpr std::string_view kServiceErrorCodeWrongMode = "wrong_mode";
+inline constexpr std::string_view kServiceErrorCodeInternal = "internal";
 inline constexpr std::string_view kServiceErrorCodeForbidden = "forbidden";
 
 enum class EndpointServiceReadiness : std::int32_t {
@@ -709,6 +832,14 @@ struct Submission {
     std::string label;
 };
 
+// A submission with the record extensions its kind declares settable at
+// submission, each value at most 1024 bytes encoded. Extensions are outside
+// equality and fixed at acceptance (JOB-A20).
+struct SubmissionWithExtensions {
+    Submission submission;
+    std::map<std::string, Raw> extensions;
+};
+
 // [Receipt](https://openabstractions.github.io/reference.html#concept-job.acceptance-receipt):
 // recoverable acceptance evidence. Retention is a minimum duration from
 // original acceptance, never renewed by replay. Expiry does not end work,
@@ -752,6 +883,42 @@ struct HistoryWindow {
 // obtained; the request may be repeated.
 struct CancellationResult {
     CancellationOutcome outcome{};
+};
+
+// One submission of a set. Parent names the one operation this member is a
+// child of; each entry of after names an operation this member waits for. A
+// reference is an accepted operation id of the same caller scope, or member:N
+// for the set's Nth member, counted from one. On is complete, the default, or
+// terminal: with complete a failed or cancelled dependency fails this member
+// with cause dependency (JOB-Y3).
+struct SetMember {
+    Submission submission;
+    std::string parent;
+    std::vector<std::string> after;
+    DependencyOn on{};
+    std::map<std::string, Raw> extensions;
+};
+
+// Group true makes every member one group: members succeed or fail together,
+// and each member's output stays staged until every member is complete
+// (JOB-Y5). Label is the group's display text, 1 to 256 UTF-8 bytes after
+// trimming on one line; an empty label is absent, and an invalid one makes
+// SubmitSet invalid. It is stored once at acceptance and is outside replay
+// equality; a set without a group drops it (JOB-Y11).
+struct JobSet {
+    std::vector<SetMember> members;
+    bool group = false;
+    std::string label;
+};
+
+// Accepted carries one receipt per member, in member order, and the group id
+// when the set formed a group; every other outcome carries no receipt and
+// admitted no member (JOB-Y2).
+struct SetAcceptance {
+    AcceptanceOutcome outcome{};
+    std::vector<Receipt> receipts;
+    std::string reason;
+    std::string group;
 };
 
 // Advisory nonnegative progress. Zero total means unknown.
@@ -852,6 +1019,27 @@ struct WorkObservation {
     WorkObservationMechanism mechanism{};
 };
 
+// One operation of a tree. Parent is the parent's operation id, empty at the
+// root. Group is the operation's group id when it is a group member.
+struct TreeNode {
+    OperationSnapshot snapshot;
+    std::string parent;
+    std::string group;
+    std::int64_t depth = 0;
+};
+
+// Observed carries the root first and its descendants depth first, at most 256
+// nodes; complete is false when the tree had more. Progress rolls the nodes up:
+// summed done and total when every node knows its total, or else complete nodes
+// counted against all nodes (JOB-Y7). Other outcomes carry no nodes and zero
+// progress.
+struct WorkTree {
+    ObservationOutcome outcome{};
+    WorkProgress progress;
+    std::vector<TreeNode> nodes;
+    bool complete = false;
+};
+
 // Caller-scoped accepted-operation observations without paths. Only page
 // carries snapshots. A noncomplete page always has a next cursor, even when no
 // own operations were scanned. Complete pages have empty next. Refusals carry
@@ -866,6 +1054,16 @@ struct InventoryPage {
     bool complete = false;
 };
 
+// Signal-only inventory invalidation (JOB-N4). Changed and unchanged carry the
+// next cursor; an empty after answers changed at once with the current cursor.
+// Gap carries the supplied cursor; restart with an empty after. Forbidden,
+// unavailable and invalid carry an empty next. It carries no records: the
+// caller reads again through the inventory list it invalidates.
+struct InventoryObservation {
+    InventoryObservationOutcome outcome{};
+    std::string next;
+};
+
 // Requested acknowledges cancellation intent recorded on the named operation,
 // whichever scope accepted it; it is not stopped effects. Already_terminal
 // names an operation that ended. Unknown names no operation of this provider.
@@ -874,6 +1072,52 @@ struct InventoryPage {
 // store could not be reached (JOB-A13).
 struct OperatorCancellation {
     OperatorCancellationOutcome outcome{};
+};
+
+// Requested acknowledges intent recorded on every operation in reach whose kind
+// honours it, or intent already as asked; it is not stopped or moved effects.
+// Already_terminal: every operation in reach ended. Cancel_requested: an
+// operation in reach carries cancel intent, which is kept, and nothing was
+// recorded. Unsupported: no operation in reach has a kind that honours the
+// intent, and nothing was recorded. Unknown names no operation of this
+// provider. Invalid is a malformed operation id. Forbidden is an evaluated
+// refusal of the caller's rule. Unavailable records nothing because the
+// decision or the store could not be reached (JOB-A21).
+struct OperatorIntent {
+    OperatorIntentOutcome outcome{};
+};
+
+// One unit of accepted work (JOB-Y10): an operation with no parent and no group
+// with its descendants, or the parentless members of one group with theirs.
+// Head is the root's operation id, or the group member with the lowest
+// operation id; CancelOperation on the head cancels the whole unit. Group is
+// true for a unit formed by a group. State, cancellation_requested, label,
+// waiting and failure are the root's; a group unit reads its state from the
+// group record, and its label from the set. Progress rolls up the unit's first
+// operations nodes, depth first, at most 256; complete is false when the unit
+// holds more. A unit names no subject, program, scope or provider path.
+struct WorkUnit {
+    std::string head;
+    bool group = false;
+    WorkState state{};
+    WorkProgress progress;
+    std::int64_t operations = 0;
+    bool complete = false;
+    bool cancellation_requested = false;
+    std::string label;
+    std::string waiting;
+    std::optional<WorkFailure> failure;
+};
+
+// Units of every caller scope, each once at its head, in ListAccountWork's weak
+// traversal order. Only page carries units. A noncomplete page always has a
+// next cursor; complete pages have empty next. Refusals carry no units, empty
+// next and complete=false (JOB-Y10).
+struct WorkUnitPage {
+    InventoryOutcome outcome{};
+    std::vector<WorkUnit> units;
+    std::string next;
+    bool complete = false;
 };
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -1106,6 +1350,14 @@ struct OARecoverableAcceptanceCancelWorkArguments {
     RequestIdentity identity;
 };
 
+struct OARecoverableAcceptanceSubmitSetArguments {
+    JobSet job_set;
+};
+
+struct OARecoverableAcceptanceSubmitWithExtensionsArguments {
+    SubmissionWithExtensions request;
+};
+
 struct OAOperationControlObserveWorkArguments {
     RequestIdentity identity;
 };
@@ -1127,9 +1379,29 @@ struct OAOperationControlLinkResultArguments {
     std::string destination;
 };
 
+struct OAOperationControlChildrenArguments {
+    RequestIdentity parent;
+    std::string cursor;
+};
+
+struct OAOperationControlTreeArguments {
+    RequestIdentity identity;
+};
+
+struct OAOperationControlFollowJobArguments {
+    RequestIdentity identity;
+    std::string after;
+    std::int64_t wait_ms = 0;
+};
+
 struct OAJobInventoryListWorkArguments {
     std::string cursor;
     std::int64_t limit = 0;
+};
+
+struct OAJobInventoryObserveInventoryArguments {
+    std::string after;
+    std::int64_t wait_ms = 0;
 };
 
 struct OAJobOperatorListAccountWorkArguments {
@@ -1141,11 +1413,34 @@ struct OAJobOperatorCancelOperationArguments {
     std::string operation_id;
 };
 
+struct OAJobOperatorListAccountUnitsArguments {
+    std::string cursor;
+    std::int64_t limit = 0;
+};
+
+struct OAJobOperatorReadAccountUnitArguments {
+    std::string operation_id;
+};
+
+struct OAJobOperatorPauseOperationArguments {
+    std::string operation_id;
+};
+
+struct OAJobOperatorResumeOperationArguments {
+    std::string operation_id;
+};
+
+struct OAJobOperatorObserveAccountInventoryArguments {
+    std::string after;
+    std::int64_t wait_ms = 0;
+};
+
 struct OAServiceFrame {
     std::int32_t version = 0;
     std::string service;
     std::string method;
     Raw arguments;
+    std::optional<std::int64_t> timeout_ms;
 };
 
 struct OAServiceReply {
@@ -1177,6 +1472,14 @@ struct OARecoverableAcceptanceCancelWorkResult {
     CancellationResult value;
 };
 
+struct OARecoverableAcceptanceSubmitSetResult {
+    SetAcceptance value;
+};
+
+struct OARecoverableAcceptanceSubmitWithExtensionsResult {
+    AcceptanceResult value;
+};
+
 struct OAOperationControlObserveWorkResult {
     ObservationResult value;
 };
@@ -1193,8 +1496,24 @@ struct OAOperationControlLinkResultResult {
     ResultLink value;
 };
 
+struct OAOperationControlChildrenResult {
+    InventoryPage value;
+};
+
+struct OAOperationControlTreeResult {
+    WorkTree value;
+};
+
+struct OAOperationControlFollowJobResult {
+    WorkObservation value;
+};
+
 struct OAJobInventoryListWorkResult {
     InventoryPage value;
+};
+
+struct OAJobInventoryObserveInventoryResult {
+    InventoryObservation value;
 };
 
 struct OAJobOperatorListAccountWorkResult {
@@ -1204,12 +1523,36 @@ struct OAJobOperatorListAccountWorkResult {
 struct OAJobOperatorCancelOperationResult {
     OperatorCancellation value;
 };
+
+struct OAJobOperatorListAccountUnitsResult {
+    WorkUnitPage value;
+};
+
+struct OAJobOperatorReadAccountUnitResult {
+    WorkTree value;
+};
+
+struct OAJobOperatorPauseOperationResult {
+    OperatorIntent value;
+};
+
+struct OAJobOperatorResumeOperationResult {
+    OperatorIntent value;
+};
+
+struct OAJobOperatorObserveAccountInventoryResult {
+    InventoryObservation value;
+};
 inline void enc_request_identity(std::string&, const RequestIdentity&, int);
 inline void enc_submission(std::string&, const Submission&, int);
+inline void enc_submission_with_extensions(std::string&, const SubmissionWithExtensions&, int);
 inline void enc_receipt(std::string&, const Receipt&, int);
 inline void enc_acceptance_result(std::string&, const AcceptanceResult&, int);
 inline void enc_history_window(std::string&, const HistoryWindow&, int);
 inline void enc_cancellation_result(std::string&, const CancellationResult&, int);
+inline void enc_set_member(std::string&, const SetMember&, int);
+inline void enc_job_set(std::string&, const JobSet&, int);
+inline void enc_set_acceptance(std::string&, const SetAcceptance&, int);
 inline void enc_work_progress(std::string&, const WorkProgress&, int);
 inline void enc_work_failure(std::string&, const WorkFailure&, int);
 inline void enc_operation_snapshot(std::string&, const OperationSnapshot&, int);
@@ -1218,8 +1561,14 @@ inline void enc_result_chunk(std::string&, const ResultChunk&, int);
 inline void enc_result_read(std::string&, const ResultRead&, int);
 inline void enc_result_link(std::string&, const ResultLink&, int);
 inline void enc_work_observation(std::string&, const WorkObservation&, int);
+inline void enc_tree_node(std::string&, const TreeNode&, int);
+inline void enc_work_tree(std::string&, const WorkTree&, int);
 inline void enc_inventory_page(std::string&, const InventoryPage&, int);
+inline void enc_inventory_observation(std::string&, const InventoryObservation&, int);
 inline void enc_operator_cancellation(std::string&, const OperatorCancellation&, int);
+inline void enc_operator_intent(std::string&, const OperatorIntent&, int);
+inline void enc_work_unit(std::string&, const WorkUnit&, int);
+inline void enc_work_unit_page(std::string&, const WorkUnitPage&, int);
 inline void enc_endpoint_refusal_detail(std::string&, const EndpointRefusalDetail&, int);
 inline void enc_endpoint_producer_check(std::string&, const EndpointProducerCheck&, int);
 inline void enc_endpoint_service_state(std::string&, const EndpointServiceState&, int);
@@ -1229,13 +1578,24 @@ inline void enc_oa_recoverable_acceptance_get_history_window_arguments(std::stri
 inline void enc_oa_recoverable_acceptance_submit_arguments(std::string&, const OARecoverableAcceptanceSubmitArguments&, int);
 inline void enc_oa_recoverable_acceptance_reconcile_arguments(std::string&, const OARecoverableAcceptanceReconcileArguments&, int);
 inline void enc_oa_recoverable_acceptance_cancel_work_arguments(std::string&, const OARecoverableAcceptanceCancelWorkArguments&, int);
+inline void enc_oa_recoverable_acceptance_submit_set_arguments(std::string&, const OARecoverableAcceptanceSubmitSetArguments&, int);
+inline void enc_oa_recoverable_acceptance_submit_with_extensions_arguments(std::string&, const OARecoverableAcceptanceSubmitWithExtensionsArguments&, int);
 inline void enc_oa_operation_control_observe_work_arguments(std::string&, const OAOperationControlObserveWorkArguments&, int);
 inline void enc_oa_operation_control_follow_work_arguments(std::string&, const OAOperationControlFollowWorkArguments&, int);
 inline void enc_oa_operation_control_read_result_arguments(std::string&, const OAOperationControlReadResultArguments&, int);
 inline void enc_oa_operation_control_link_result_arguments(std::string&, const OAOperationControlLinkResultArguments&, int);
+inline void enc_oa_operation_control_children_arguments(std::string&, const OAOperationControlChildrenArguments&, int);
+inline void enc_oa_operation_control_tree_arguments(std::string&, const OAOperationControlTreeArguments&, int);
+inline void enc_oa_operation_control_follow_job_arguments(std::string&, const OAOperationControlFollowJobArguments&, int);
 inline void enc_oa_job_inventory_list_work_arguments(std::string&, const OAJobInventoryListWorkArguments&, int);
+inline void enc_oa_job_inventory_observe_inventory_arguments(std::string&, const OAJobInventoryObserveInventoryArguments&, int);
 inline void enc_oa_job_operator_list_account_work_arguments(std::string&, const OAJobOperatorListAccountWorkArguments&, int);
 inline void enc_oa_job_operator_cancel_operation_arguments(std::string&, const OAJobOperatorCancelOperationArguments&, int);
+inline void enc_oa_job_operator_list_account_units_arguments(std::string&, const OAJobOperatorListAccountUnitsArguments&, int);
+inline void enc_oa_job_operator_read_account_unit_arguments(std::string&, const OAJobOperatorReadAccountUnitArguments&, int);
+inline void enc_oa_job_operator_pause_operation_arguments(std::string&, const OAJobOperatorPauseOperationArguments&, int);
+inline void enc_oa_job_operator_resume_operation_arguments(std::string&, const OAJobOperatorResumeOperationArguments&, int);
+inline void enc_oa_job_operator_observe_account_inventory_arguments(std::string&, const OAJobOperatorObserveAccountInventoryArguments&, int);
 inline void enc_oa_service_frame(std::string&, const OAServiceFrame&, int);
 inline void enc_oa_service_reply(std::string&, const OAServiceReply&, int);
 inline void enc_oa_service_error(std::string&, const OAServiceError&, int);
@@ -1243,13 +1603,24 @@ inline void enc_oa_recoverable_acceptance_get_history_window_result(std::string&
 inline void enc_oa_recoverable_acceptance_submit_result(std::string&, const OARecoverableAcceptanceSubmitResult&, int);
 inline void enc_oa_recoverable_acceptance_reconcile_result(std::string&, const OARecoverableAcceptanceReconcileResult&, int);
 inline void enc_oa_recoverable_acceptance_cancel_work_result(std::string&, const OARecoverableAcceptanceCancelWorkResult&, int);
+inline void enc_oa_recoverable_acceptance_submit_set_result(std::string&, const OARecoverableAcceptanceSubmitSetResult&, int);
+inline void enc_oa_recoverable_acceptance_submit_with_extensions_result(std::string&, const OARecoverableAcceptanceSubmitWithExtensionsResult&, int);
 inline void enc_oa_operation_control_observe_work_result(std::string&, const OAOperationControlObserveWorkResult&, int);
 inline void enc_oa_operation_control_follow_work_result(std::string&, const OAOperationControlFollowWorkResult&, int);
 inline void enc_oa_operation_control_read_result_result(std::string&, const OAOperationControlReadResultResult&, int);
 inline void enc_oa_operation_control_link_result_result(std::string&, const OAOperationControlLinkResultResult&, int);
+inline void enc_oa_operation_control_children_result(std::string&, const OAOperationControlChildrenResult&, int);
+inline void enc_oa_operation_control_tree_result(std::string&, const OAOperationControlTreeResult&, int);
+inline void enc_oa_operation_control_follow_job_result(std::string&, const OAOperationControlFollowJobResult&, int);
 inline void enc_oa_job_inventory_list_work_result(std::string&, const OAJobInventoryListWorkResult&, int);
+inline void enc_oa_job_inventory_observe_inventory_result(std::string&, const OAJobInventoryObserveInventoryResult&, int);
 inline void enc_oa_job_operator_list_account_work_result(std::string&, const OAJobOperatorListAccountWorkResult&, int);
 inline void enc_oa_job_operator_cancel_operation_result(std::string&, const OAJobOperatorCancelOperationResult&, int);
+inline void enc_oa_job_operator_list_account_units_result(std::string&, const OAJobOperatorListAccountUnitsResult&, int);
+inline void enc_oa_job_operator_read_account_unit_result(std::string&, const OAJobOperatorReadAccountUnitResult&, int);
+inline void enc_oa_job_operator_pause_operation_result(std::string&, const OAJobOperatorPauseOperationResult&, int);
+inline void enc_oa_job_operator_resume_operation_result(std::string&, const OAJobOperatorResumeOperationResult&, int);
+inline void enc_oa_job_operator_observe_account_inventory_result(std::string&, const OAJobOperatorObserveAccountInventoryResult&, int);
 
 inline void enc_request_identity(std::string& out, const RequestIdentity& v, int depth) {
     out += '{';
@@ -1309,6 +1680,33 @@ inline void enc_submission(std::string& out, const Submission& v, int depth) {
         esc(out, "label");
         out += ": ";
         esc(out, v.label);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_submission_with_extensions(std::string& out, const SubmissionWithExtensions& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.extensions.size()); n > 8ULL) throw Refusal("bad_value",0);
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "submission");
+    out += ": ";
+    enc_submission(out, v.submission, depth + 1);
+    if (!v.extensions.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "extensions");
+        out += ": ";
+        rawmap(out, v.extensions, depth + 1);
     }
     out += '\n';
     pad(out, depth);
@@ -1418,6 +1816,134 @@ inline void enc_cancellation_result(std::string& out, const CancellationResult& 
     esc(out, "outcome");
     out += ": ";
     esc(out, std::string(wire_name(v.outcome)));
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_set_member(std::string& out, const SetMember& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.parent.size()); n != 0 && (n < 1ULL || n > 256ULL)) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.parent.size(); ++i) { const auto c = static_cast<unsigned char>(v.parent[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.parent.size() && static_cast<unsigned char>(v.parent[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 64ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.after) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaElement : v.after) {
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.extensions.size()); n > 8ULL) throw Refusal("bad_value",0);
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    }
+    if (v.on != DependencyOn{} && wire_name(v.on).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "submission");
+    out += ": ";
+    enc_submission(out, v.submission, depth + 1);
+    if (!v.parent.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "parent");
+        out += ": ";
+        esc(out, v.parent);
+    }
+    if (!v.after.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "after");
+        out += ": ";
+        strs(out, v.after, depth + 1);
+    }
+    if (v.on != DependencyOn{}) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "on");
+        out += ": ";
+        esc(out, std::string(wire_name(v.on)));
+    }
+    if (!v.extensions.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "extensions");
+        out += ": ";
+        rawmap(out, v.extensions, depth + 1);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_job_set(std::string& out, const JobSet& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.members.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.label.size()); n != 0 && (n < 1ULL || n > 256ULL)) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "members");
+    out += ": ";
+    enc_list<SetMember>(out, v.members, depth + 1, enc_set_member);
+    if (v.group) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "group");
+        out += ": ";
+        out += v.group ? "true" : "false";
+    }
+    if (!v.label.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "label");
+        out += ": ";
+        esc(out, v.label);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_set_acceptance(std::string& out, const SetAcceptance& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.receipts.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.reason.size()); n > 4096ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.group.size()); n != 0 && (n < 1ULL || n > 256ULL)) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.group.size(); ++i) { const auto c = static_cast<unsigned char>(v.group[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.group.size() && static_cast<unsigned char>(v.group[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "receipts");
+    out += ": ";
+    enc_list<Receipt>(out, v.receipts, depth + 1, enc_receipt);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "reason");
+    out += ": ";
+    esc(out, v.reason);
+    if (!v.group.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "group");
+        out += ": ";
+        esc(out, v.group);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1672,6 +2198,75 @@ inline void enc_work_observation(std::string& out, const WorkObservation& v, int
     out += '}';
 }
 
+inline void enc_tree_node(std::string& out, const TreeNode& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.parent.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.parent.size(); ++i) { const auto c = static_cast<unsigned char>(v.parent[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.parent.size() && static_cast<unsigned char>(v.parent[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.group.size()); n != 0 && (n < 1ULL || n > 256ULL)) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.group.size(); ++i) { const auto c = static_cast<unsigned char>(v.group[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.group.size() && static_cast<unsigned char>(v.group[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.depth < 0LL || v.depth > 256LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "snapshot");
+    out += ": ";
+    enc_operation_snapshot(out, v.snapshot, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "parent");
+    out += ": ";
+    esc(out, v.parent);
+    if (!v.group.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "group");
+        out += ": ";
+        esc(out, v.group);
+    }
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "depth");
+    out += ": ";
+    num(out, v.depth);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_work_tree(std::string& out, const WorkTree& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.nodes.size()); n > 256ULL) throw Refusal("bad_value",0);
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "progress");
+    out += ": ";
+    enc_work_progress(out, v.progress, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "nodes");
+    out += ": ";
+    enc_list<TreeNode>(out, v.nodes, depth + 1, enc_tree_node);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out += ": ";
+    out += v.complete ? "true" : "false";
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_inventory_page(std::string& out, const InventoryPage& v, int depth) {
     if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
     out += '{';
@@ -1703,6 +2298,27 @@ inline void enc_inventory_page(std::string& out, const InventoryPage& v, int dep
     out += '}';
 }
 
+inline void enc_inventory_observation(std::string& out, const InventoryObservation& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.next.size(); ++i) { const auto c = static_cast<unsigned char>(v.next[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.next.size() && static_cast<unsigned char>(v.next[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "next");
+    out += ": ";
+    esc(out, v.next);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_operator_cancellation(std::string& out, const OperatorCancellation& v, int depth) {
     if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
     out += '{';
@@ -1711,6 +2327,130 @@ inline void enc_operator_cancellation(std::string& out, const OperatorCancellati
     esc(out, "outcome");
     out += ": ";
     esc(out, std::string(wire_name(v.outcome)));
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_operator_intent(std::string& out, const OperatorIntent& v, int depth) {
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_work_unit(std::string& out, const WorkUnit& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.head.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.head.size(); ++i) { const auto c = static_cast<unsigned char>(v.head[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.head.size() && static_cast<unsigned char>(v.head[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.operations < 1LL || v.operations > 256LL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.label.size()); n != 0 && (n < 1ULL || n > 256ULL)) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.waiting.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (wire_name(v.state).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "head");
+    out += ": ";
+    esc(out, v.head);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "group");
+    out += ": ";
+    out += v.group ? "true" : "false";
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "state");
+    out += ": ";
+    esc(out, std::string(wire_name(v.state)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "progress");
+    out += ": ";
+    enc_work_progress(out, v.progress, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "operations");
+    out += ": ";
+    num(out, v.operations);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out += ": ";
+    out += v.complete ? "true" : "false";
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "cancellation_requested");
+    out += ": ";
+    out += v.cancellation_requested ? "true" : "false";
+    if (!v.label.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "label");
+        out += ": ";
+        esc(out, v.label);
+    }
+    if (!v.waiting.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "waiting");
+        out += ": ";
+        esc(out, v.waiting);
+    }
+    if (v.failure.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "failure");
+        out += ": ";
+        enc_work_failure(out, *v.failure, depth + 1);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_work_unit_page(std::string& out, const WorkUnitPage& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.units.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 128ULL) throw Refusal("bad_value",0);
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "units");
+    out += ": ";
+    enc_list<WorkUnit>(out, v.units, depth + 1, enc_work_unit);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "next");
+    out += ": ";
+    esc(out, v.next);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out += ": ";
+    out += v.complete ? "true" : "false";
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2014,6 +2754,30 @@ inline void enc_oa_recoverable_acceptance_cancel_work_arguments(std::string& out
     out += '}';
 }
 
+inline void enc_oa_recoverable_acceptance_submit_set_arguments(std::string& out, const OARecoverableAcceptanceSubmitSetArguments& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "job_set");
+    out += ": ";
+    enc_job_set(out, v.job_set, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_recoverable_acceptance_submit_with_extensions_arguments(std::string& out, const OARecoverableAcceptanceSubmitWithExtensionsArguments& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "request");
+    out += ": ";
+    enc_submission_with_extensions(out, v.request, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_operation_control_observe_work_arguments(std::string& out, const OAOperationControlObserveWorkArguments& v, int depth) {
     out += '{';
     out += '\n';
@@ -2095,6 +2859,65 @@ inline void enc_oa_operation_control_link_result_arguments(std::string& out, con
     out += '}';
 }
 
+inline void enc_oa_operation_control_children_arguments(std::string& out, const OAOperationControlChildrenArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.cursor.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.cursor.size(); ++i) { const auto c = static_cast<unsigned char>(v.cursor[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.cursor.size() && static_cast<unsigned char>(v.cursor[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "parent");
+    out += ": ";
+    enc_request_identity(out, v.parent, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "cursor");
+    out += ": ";
+    esc(out, v.cursor);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_operation_control_tree_arguments(std::string& out, const OAOperationControlTreeArguments& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "identity");
+    out += ": ";
+    enc_request_identity(out, v.identity, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_operation_control_follow_job_arguments(std::string& out, const OAOperationControlFollowJobArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "identity");
+    out += ": ";
+    enc_request_identity(out, v.identity, depth + 1);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "after");
+    out += ": ";
+    esc(out, v.after);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out += ": ";
+    num(out, v.wait_ms);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_job_inventory_list_work_arguments(std::string& out, const OAJobInventoryListWorkArguments& v, int depth) {
     out += '{';
     out += '\n';
@@ -2108,6 +2931,27 @@ inline void enc_oa_job_inventory_list_work_arguments(std::string& out, const OAJ
     esc(out, "limit");
     out += ": ";
     num(out, v.limit);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_inventory_observe_inventory_arguments(std::string& out, const OAJobInventoryObserveInventoryArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "after");
+    out += ": ";
+    esc(out, v.after);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out += ": ";
+    num(out, v.wait_ms);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2143,6 +2987,88 @@ inline void enc_oa_job_operator_cancel_operation_arguments(std::string& out, con
     out += '}';
 }
 
+inline void enc_oa_job_operator_list_account_units_arguments(std::string& out, const OAJobOperatorListAccountUnitsArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.cursor.size()); n > 128ULL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "cursor");
+    out += ": ";
+    esc(out, v.cursor);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "limit");
+    out += ": ";
+    num(out, v.limit);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_read_account_unit_arguments(std::string& out, const OAJobOperatorReadAccountUnitArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.operation_id.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.operation_id.size(); ++i) { const auto c = static_cast<unsigned char>(v.operation_id[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.operation_id.size() && static_cast<unsigned char>(v.operation_id[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "operation_id");
+    out += ": ";
+    esc(out, v.operation_id);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_pause_operation_arguments(std::string& out, const OAJobOperatorPauseOperationArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.operation_id.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.operation_id.size(); ++i) { const auto c = static_cast<unsigned char>(v.operation_id[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.operation_id.size() && static_cast<unsigned char>(v.operation_id[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "operation_id");
+    out += ": ";
+    esc(out, v.operation_id);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_resume_operation_arguments(std::string& out, const OAJobOperatorResumeOperationArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.operation_id.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.operation_id.size(); ++i) { const auto c = static_cast<unsigned char>(v.operation_id[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.operation_id.size() && static_cast<unsigned char>(v.operation_id[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "operation_id");
+    out += ": ";
+    esc(out, v.operation_id);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_observe_account_inventory_arguments(std::string& out, const OAJobOperatorObserveAccountInventoryArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "after");
+    out += ": ";
+    esc(out, v.after);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out += ": ";
+    num(out, v.wait_ms);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int depth) {
     out += '{';
     out += '\n';
@@ -2168,6 +3094,14 @@ inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int 
     esc(out, "arguments");
     out += ": ";
     out += v.arguments;
+    if (v.timeout_ms.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out += ": ";
+        num(out, *v.timeout_ms);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2275,6 +3209,30 @@ inline void enc_oa_recoverable_acceptance_cancel_work_result(std::string& out, c
     out += '}';
 }
 
+inline void enc_oa_recoverable_acceptance_submit_set_result(std::string& out, const OARecoverableAcceptanceSubmitSetResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_set_acceptance(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_recoverable_acceptance_submit_with_extensions_result(std::string& out, const OARecoverableAcceptanceSubmitWithExtensionsResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_acceptance_result(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_operation_control_observe_work_result(std::string& out, const OAOperationControlObserveWorkResult& v, int depth) {
     out += '{';
     out += '\n';
@@ -2323,6 +3281,42 @@ inline void enc_oa_operation_control_link_result_result(std::string& out, const 
     out += '}';
 }
 
+inline void enc_oa_operation_control_children_result(std::string& out, const OAOperationControlChildrenResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_inventory_page(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_operation_control_tree_result(std::string& out, const OAOperationControlTreeResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_work_tree(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_operation_control_follow_job_result(std::string& out, const OAOperationControlFollowJobResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_work_observation(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_job_inventory_list_work_result(std::string& out, const OAJobInventoryListWorkResult& v, int depth) {
     out += '{';
     out += '\n';
@@ -2330,6 +3324,18 @@ inline void enc_oa_job_inventory_list_work_result(std::string& out, const OAJobI
     esc(out, "value");
     out += ": ";
     enc_inventory_page(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_inventory_observe_inventory_result(std::string& out, const OAJobInventoryObserveInventoryResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_inventory_observation(out, v.value, depth + 1);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2354,6 +3360,66 @@ inline void enc_oa_job_operator_cancel_operation_result(std::string& out, const 
     esc(out, "value");
     out += ": ";
     enc_operator_cancellation(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_list_account_units_result(std::string& out, const OAJobOperatorListAccountUnitsResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_work_unit_page(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_read_account_unit_result(std::string& out, const OAJobOperatorReadAccountUnitResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_work_tree(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_pause_operation_result(std::string& out, const OAJobOperatorPauseOperationResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_operator_intent(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_resume_operation_result(std::string& out, const OAJobOperatorResumeOperationResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_operator_intent(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_job_operator_observe_account_inventory_result(std::string& out, const OAJobOperatorObserveAccountInventoryResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_inventory_observation(out, v.value, depth + 1);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2810,10 +3876,14 @@ inline void check_encoded_size(const Reader& r, std::size_t limit) {
 
 inline RequestIdentity decode_request_identity(Reader& r);
 inline Submission decode_submission(Reader& r);
+inline SubmissionWithExtensions decode_submission_with_extensions(Reader& r);
 inline Receipt decode_receipt(Reader& r);
 inline AcceptanceResult decode_acceptance_result(Reader& r);
 inline HistoryWindow decode_history_window(Reader& r);
 inline CancellationResult decode_cancellation_result(Reader& r);
+inline SetMember decode_set_member(Reader& r);
+inline JobSet decode_job_set(Reader& r);
+inline SetAcceptance decode_set_acceptance(Reader& r);
 inline WorkProgress decode_work_progress(Reader& r);
 inline WorkFailure decode_work_failure(Reader& r);
 inline OperationSnapshot decode_operation_snapshot(Reader& r);
@@ -2822,8 +3892,14 @@ inline ResultChunk decode_result_chunk(Reader& r);
 inline ResultRead decode_result_read(Reader& r);
 inline ResultLink decode_result_link(Reader& r);
 inline WorkObservation decode_work_observation(Reader& r);
+inline TreeNode decode_tree_node(Reader& r);
+inline WorkTree decode_work_tree(Reader& r);
 inline InventoryPage decode_inventory_page(Reader& r);
+inline InventoryObservation decode_inventory_observation(Reader& r);
 inline OperatorCancellation decode_operator_cancellation(Reader& r);
+inline OperatorIntent decode_operator_intent(Reader& r);
+inline WorkUnit decode_work_unit(Reader& r);
+inline WorkUnitPage decode_work_unit_page(Reader& r);
 inline EndpointRefusalDetail decode_endpoint_refusal_detail(Reader& r);
 inline EndpointProducerCheck decode_endpoint_producer_check(Reader& r);
 inline EndpointServiceState decode_endpoint_service_state(Reader& r);
@@ -2833,13 +3909,24 @@ inline OARecoverableAcceptanceGetHistoryWindowArguments decode_oa_recoverable_ac
 inline OARecoverableAcceptanceSubmitArguments decode_oa_recoverable_acceptance_submit_arguments(Reader& r);
 inline OARecoverableAcceptanceReconcileArguments decode_oa_recoverable_acceptance_reconcile_arguments(Reader& r);
 inline OARecoverableAcceptanceCancelWorkArguments decode_oa_recoverable_acceptance_cancel_work_arguments(Reader& r);
+inline OARecoverableAcceptanceSubmitSetArguments decode_oa_recoverable_acceptance_submit_set_arguments(Reader& r);
+inline OARecoverableAcceptanceSubmitWithExtensionsArguments decode_oa_recoverable_acceptance_submit_with_extensions_arguments(Reader& r);
 inline OAOperationControlObserveWorkArguments decode_oa_operation_control_observe_work_arguments(Reader& r);
 inline OAOperationControlFollowWorkArguments decode_oa_operation_control_follow_work_arguments(Reader& r);
 inline OAOperationControlReadResultArguments decode_oa_operation_control_read_result_arguments(Reader& r);
 inline OAOperationControlLinkResultArguments decode_oa_operation_control_link_result_arguments(Reader& r);
+inline OAOperationControlChildrenArguments decode_oa_operation_control_children_arguments(Reader& r);
+inline OAOperationControlTreeArguments decode_oa_operation_control_tree_arguments(Reader& r);
+inline OAOperationControlFollowJobArguments decode_oa_operation_control_follow_job_arguments(Reader& r);
 inline OAJobInventoryListWorkArguments decode_oa_job_inventory_list_work_arguments(Reader& r);
+inline OAJobInventoryObserveInventoryArguments decode_oa_job_inventory_observe_inventory_arguments(Reader& r);
 inline OAJobOperatorListAccountWorkArguments decode_oa_job_operator_list_account_work_arguments(Reader& r);
 inline OAJobOperatorCancelOperationArguments decode_oa_job_operator_cancel_operation_arguments(Reader& r);
+inline OAJobOperatorListAccountUnitsArguments decode_oa_job_operator_list_account_units_arguments(Reader& r);
+inline OAJobOperatorReadAccountUnitArguments decode_oa_job_operator_read_account_unit_arguments(Reader& r);
+inline OAJobOperatorPauseOperationArguments decode_oa_job_operator_pause_operation_arguments(Reader& r);
+inline OAJobOperatorResumeOperationArguments decode_oa_job_operator_resume_operation_arguments(Reader& r);
+inline OAJobOperatorObserveAccountInventoryArguments decode_oa_job_operator_observe_account_inventory_arguments(Reader& r);
 inline OAServiceFrame decode_oa_service_frame(Reader& r);
 inline OAServiceReply decode_oa_service_reply(Reader& r);
 inline OAServiceError decode_oa_service_error(Reader& r);
@@ -2847,13 +3934,24 @@ inline OARecoverableAcceptanceGetHistoryWindowResult decode_oa_recoverable_accep
 inline OARecoverableAcceptanceSubmitResult decode_oa_recoverable_acceptance_submit_result(Reader& r);
 inline OARecoverableAcceptanceReconcileResult decode_oa_recoverable_acceptance_reconcile_result(Reader& r);
 inline OARecoverableAcceptanceCancelWorkResult decode_oa_recoverable_acceptance_cancel_work_result(Reader& r);
+inline OARecoverableAcceptanceSubmitSetResult decode_oa_recoverable_acceptance_submit_set_result(Reader& r);
+inline OARecoverableAcceptanceSubmitWithExtensionsResult decode_oa_recoverable_acceptance_submit_with_extensions_result(Reader& r);
 inline OAOperationControlObserveWorkResult decode_oa_operation_control_observe_work_result(Reader& r);
 inline OAOperationControlFollowWorkResult decode_oa_operation_control_follow_work_result(Reader& r);
 inline OAOperationControlReadResultResult decode_oa_operation_control_read_result_result(Reader& r);
 inline OAOperationControlLinkResultResult decode_oa_operation_control_link_result_result(Reader& r);
+inline OAOperationControlChildrenResult decode_oa_operation_control_children_result(Reader& r);
+inline OAOperationControlTreeResult decode_oa_operation_control_tree_result(Reader& r);
+inline OAOperationControlFollowJobResult decode_oa_operation_control_follow_job_result(Reader& r);
 inline OAJobInventoryListWorkResult decode_oa_job_inventory_list_work_result(Reader& r);
+inline OAJobInventoryObserveInventoryResult decode_oa_job_inventory_observe_inventory_result(Reader& r);
 inline OAJobOperatorListAccountWorkResult decode_oa_job_operator_list_account_work_result(Reader& r);
 inline OAJobOperatorCancelOperationResult decode_oa_job_operator_cancel_operation_result(Reader& r);
+inline OAJobOperatorListAccountUnitsResult decode_oa_job_operator_list_account_units_result(Reader& r);
+inline OAJobOperatorReadAccountUnitResult decode_oa_job_operator_read_account_unit_result(Reader& r);
+inline OAJobOperatorPauseOperationResult decode_oa_job_operator_pause_operation_result(Reader& r);
+inline OAJobOperatorResumeOperationResult decode_oa_job_operator_resume_operation_result(Reader& r);
+inline OAJobOperatorObserveAccountInventoryResult decode_oa_job_operator_observe_account_inventory_result(Reader& r);
 
 inline RequestIdentity decode_request_identity(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
@@ -2946,6 +4044,52 @@ inline Submission decode_submission(Reader& r) {
     ++r.pos;
     --r.depth;
     if ((seen & 15u) != 15u) r.refuse("missing_field");
+    return v;
+}
+
+inline SubmissionWithExtensions decode_submission_with_extensions(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SubmissionWithExtensions v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "submission") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.submission = decode_submission(r);
+            } else if (key == "extensions") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.extensions = r.raw_map();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.extensions.size()); n > 8ULL) r.refuse("bad_value");
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 128ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    }
     return v;
 }
 
@@ -3131,6 +4275,181 @@ inline CancellationResult decode_cancellation_result(Reader& r) {
     if ((seen & 1u) != 1u) r.refuse("missing_field");
     if (wire_outcome) {
         const auto parsed = parse_cancellation_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline SetMember decode_set_member(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SetMember v;
+    std::optional<std::string> wire_on;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "submission") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.submission = decode_submission(r);
+            } else if (key == "parent") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.parent = r.str();
+            } else if (key == "after") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.after = r.str_list();
+            } else if (key == "on") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                wire_on = r.str();
+            } else if (key == "extensions") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.extensions = r.raw_map();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.parent.size()); n != 0 && (n < 1ULL || n > 256ULL)) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.parent.size(); ++i) { const auto c = static_cast<unsigned char>(v.parent[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.parent.size() && static_cast<unsigned char>(v.parent[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 64ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.after) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaElement : v.after) {
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.extensions.size()); n > 8ULL) r.refuse("bad_value");
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 128ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaEntry : v.extensions) { const auto& oaElement = oaEntry.first;
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    }
+    if (wire_on) {
+        const auto parsed = parse_dependency_on(*wire_on);
+        if (!parsed) r.refuse("bad_enum");
+        v.on = *parsed;
+    }
+    return v;
+}
+
+inline JobSet decode_job_set(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    JobSet v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "members") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.members = decode_list<SetMember>(r, decode_set_member);
+            } else if (key == "group") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.group = r.boolean();
+            } else if (key == "label") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.label = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.members.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.label.size()); n != 0 && (n < 1ULL || n > 256ULL)) r.refuse("bad_value");
+    return v;
+}
+
+inline SetAcceptance decode_set_acceptance(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    SetAcceptance v;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "receipts") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.receipts = decode_list<Receipt>(r, decode_receipt);
+            } else if (key == "reason") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.reason = r.str();
+            } else if (key == "group") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.group = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.receipts.size()); n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.reason.size()); n > 4096ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.group.size()); n != 0 && (n < 1ULL || n > 256ULL)) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.group.size(); ++i) { const auto c = static_cast<unsigned char>(v.group[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.group.size() && static_cast<unsigned char>(v.group[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (wire_outcome) {
+        const auto parsed = parse_acceptance_outcome(*wire_outcome);
         if (!parsed) r.refuse("bad_enum");
         v.outcome = *parsed;
     }
@@ -3545,6 +4864,112 @@ inline WorkObservation decode_work_observation(Reader& r) {
     return v;
 }
 
+inline TreeNode decode_tree_node(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    TreeNode v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "snapshot") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.snapshot = decode_operation_snapshot(r);
+            } else if (key == "parent") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.parent = r.str();
+            } else if (key == "group") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.group = r.str();
+            } else if (key == "depth") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.depth = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 11u) != 11u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.parent.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.parent.size(); ++i) { const auto c = static_cast<unsigned char>(v.parent[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.parent.size() && static_cast<unsigned char>(v.parent[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.group.size()); n != 0 && (n < 1ULL || n > 256ULL)) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.group.size(); ++i) { const auto c = static_cast<unsigned char>(v.group[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.group.size() && static_cast<unsigned char>(v.group[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.depth < 0LL || v.depth > 256LL) r.refuse("bad_value");
+    return v;
+}
+
+inline WorkTree decode_work_tree(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    WorkTree v;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "progress") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.progress = decode_work_progress(r);
+            } else if (key == "nodes") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.nodes = decode_list<TreeNode>(r, decode_tree_node);
+            } else if (key == "complete") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.complete = r.boolean();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 15u) != 15u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.nodes.size()); n > 256ULL) r.refuse("bad_value");
+    if (wire_outcome) {
+        const auto parsed = parse_observation_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
 inline InventoryPage decode_inventory_page(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -3598,6 +5023,53 @@ inline InventoryPage decode_inventory_page(Reader& r) {
     return v;
 }
 
+inline InventoryObservation decode_inventory_observation(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    InventoryObservation v;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "next") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.next = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.next.size(); ++i) { const auto c = static_cast<unsigned char>(v.next[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.next.size() && static_cast<unsigned char>(v.next[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (wire_outcome) {
+        const auto parsed = parse_inventory_observation_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
 inline OperatorCancellation decode_operator_cancellation(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -3633,6 +5105,184 @@ inline OperatorCancellation decode_operator_cancellation(Reader& r) {
     if ((seen & 1u) != 1u) r.refuse("missing_field");
     if (wire_outcome) {
         const auto parsed = parse_operator_cancellation_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline OperatorIntent decode_operator_intent(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OperatorIntent v;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (wire_outcome) {
+        const auto parsed = parse_operator_intent_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline WorkUnit decode_work_unit(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    WorkUnit v;
+    std::optional<std::string> wire_state;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "head") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.head = r.str();
+            } else if (key == "group") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.group = r.boolean();
+            } else if (key == "state") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                wire_state = r.str();
+            } else if (key == "progress") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.progress = decode_work_progress(r);
+            } else if (key == "operations") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.operations = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "complete") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.complete = r.boolean();
+            } else if (key == "cancellation_requested") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.cancellation_requested = r.boolean();
+            } else if (key == "label") {
+                if (seen & 128u) r.refuse("duplicate_field");
+                seen |= 128u;
+                v.label = r.str();
+            } else if (key == "waiting") {
+                if (seen & 256u) r.refuse("duplicate_field");
+                seen |= 256u;
+                v.waiting = r.str();
+            } else if (key == "failure") {
+                if (seen & 512u) r.refuse("duplicate_field");
+                seen |= 512u;
+                v.failure = decode_work_failure(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 127u) != 127u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.head.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.head.size(); ++i) { const auto c = static_cast<unsigned char>(v.head[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.head.size() && static_cast<unsigned char>(v.head[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.operations < 1LL || v.operations > 256LL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.label.size()); n != 0 && (n < 1ULL || n > 256ULL)) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.waiting.size()); n > 64ULL) r.refuse("bad_value");
+    if (wire_state) {
+        const auto parsed = parse_work_state(*wire_state);
+        if (!parsed) r.refuse("bad_enum");
+        v.state = *parsed;
+    }
+    return v;
+}
+
+inline WorkUnitPage decode_work_unit_page(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    WorkUnitPage v;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "units") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.units = decode_list<WorkUnit>(r, decode_work_unit);
+            } else if (key == "next") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.next = r.str();
+            } else if (key == "complete") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.complete = r.boolean();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 15u) != 15u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.units.size()); n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 128ULL) r.refuse("bad_value");
+    if (wire_outcome) {
+        const auto parsed = parse_inventory_outcome(*wire_outcome);
         if (!parsed) r.refuse("bad_enum");
         v.outcome = *parsed;
     }
@@ -4113,6 +5763,76 @@ inline OARecoverableAcceptanceCancelWorkArguments decode_oa_recoverable_acceptan
     return v;
 }
 
+inline OARecoverableAcceptanceSubmitSetArguments decode_oa_recoverable_acceptance_submit_set_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OARecoverableAcceptanceSubmitSetArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "job_set") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.job_set = decode_job_set(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OARecoverableAcceptanceSubmitWithExtensionsArguments decode_oa_recoverable_acceptance_submit_with_extensions_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OARecoverableAcceptanceSubmitWithExtensionsArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "request") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.request = decode_submission_with_extensions(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OAOperationControlObserveWorkArguments decode_oa_operation_control_observe_work_arguments(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -4276,6 +5996,128 @@ inline OAOperationControlLinkResultArguments decode_oa_operation_control_link_re
     return v;
 }
 
+inline OAOperationControlChildrenArguments decode_oa_operation_control_children_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAOperationControlChildrenArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "parent") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.parent = decode_request_identity(r);
+            } else if (key == "cursor") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.cursor = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.cursor.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.cursor.size(); ++i) { const auto c = static_cast<unsigned char>(v.cursor[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.cursor.size() && static_cast<unsigned char>(v.cursor[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline OAOperationControlTreeArguments decode_oa_operation_control_tree_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAOperationControlTreeArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "identity") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.identity = decode_request_identity(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAOperationControlFollowJobArguments decode_oa_operation_control_follow_job_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAOperationControlFollowJobArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "identity") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.identity = decode_request_identity(r);
+            } else if (key == "after") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.after = r.str();
+            } else if (key == "wait_ms") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.wait_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) r.refuse("bad_value");
+    return v;
+}
+
 inline OAJobInventoryListWorkArguments decode_oa_job_inventory_list_work_arguments(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -4312,6 +6154,48 @@ inline OAJobInventoryListWorkArguments decode_oa_job_inventory_list_work_argumen
     ++r.pos;
     --r.depth;
     if ((seen & 3u) != 3u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAJobInventoryObserveInventoryArguments decode_oa_job_inventory_observe_inventory_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobInventoryObserveInventoryArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "after") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.after = r.str();
+            } else if (key == "wait_ms") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.wait_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) r.refuse("bad_value");
     return v;
 }
 
@@ -4389,6 +6273,199 @@ inline OAJobOperatorCancelOperationArguments decode_oa_job_operator_cancel_opera
     return v;
 }
 
+inline OAJobOperatorListAccountUnitsArguments decode_oa_job_operator_list_account_units_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorListAccountUnitsArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "cursor") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.cursor = r.str();
+            } else if (key == "limit") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.limit = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.cursor.size()); n > 128ULL) r.refuse("bad_value");
+    return v;
+}
+
+inline OAJobOperatorReadAccountUnitArguments decode_oa_job_operator_read_account_unit_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorReadAccountUnitArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "operation_id") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.operation_id = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.operation_id.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.operation_id.size(); ++i) { const auto c = static_cast<unsigned char>(v.operation_id[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.operation_id.size() && static_cast<unsigned char>(v.operation_id[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline OAJobOperatorPauseOperationArguments decode_oa_job_operator_pause_operation_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorPauseOperationArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "operation_id") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.operation_id = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.operation_id.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.operation_id.size(); ++i) { const auto c = static_cast<unsigned char>(v.operation_id[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.operation_id.size() && static_cast<unsigned char>(v.operation_id[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline OAJobOperatorResumeOperationArguments decode_oa_job_operator_resume_operation_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorResumeOperationArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "operation_id") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.operation_id = r.str();
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.operation_id.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.operation_id.size(); ++i) { const auto c = static_cast<unsigned char>(v.operation_id[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.operation_id.size() && static_cast<unsigned char>(v.operation_id[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline OAJobOperatorObserveAccountInventoryArguments decode_oa_job_operator_observe_account_inventory_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorObserveAccountInventoryArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "after") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.after = r.str();
+            } else if (key == "wait_ms") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.wait_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) r.refuse("bad_value");
+    return v;
+}
+
 inline OAServiceFrame decode_oa_service_frame(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -4421,6 +6498,10 @@ inline OAServiceFrame decode_oa_service_frame(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.arguments = r.raw_value();
+            } else if (key == "timeout_ms") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.timeout_ms = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 r.refuse("unknown_field");
             }
@@ -4666,6 +6747,76 @@ inline OARecoverableAcceptanceCancelWorkResult decode_oa_recoverable_acceptance_
     return v;
 }
 
+inline OARecoverableAcceptanceSubmitSetResult decode_oa_recoverable_acceptance_submit_set_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OARecoverableAcceptanceSubmitSetResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_set_acceptance(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OARecoverableAcceptanceSubmitWithExtensionsResult decode_oa_recoverable_acceptance_submit_with_extensions_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OARecoverableAcceptanceSubmitWithExtensionsResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_acceptance_result(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OAOperationControlObserveWorkResult decode_oa_operation_control_observe_work_result(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -4806,6 +6957,111 @@ inline OAOperationControlLinkResultResult decode_oa_operation_control_link_resul
     return v;
 }
 
+inline OAOperationControlChildrenResult decode_oa_operation_control_children_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAOperationControlChildrenResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_inventory_page(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAOperationControlTreeResult decode_oa_operation_control_tree_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAOperationControlTreeResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_work_tree(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAOperationControlFollowJobResult decode_oa_operation_control_follow_job_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAOperationControlFollowJobResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_work_observation(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline OAJobInventoryListWorkResult decode_oa_job_inventory_list_work_result(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -4826,6 +7082,41 @@ inline OAJobInventoryListWorkResult decode_oa_job_inventory_list_work_result(Rea
                 if (seen & 1u) r.refuse("duplicate_field");
                 seen |= 1u;
                 v.value = decode_inventory_page(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAJobInventoryObserveInventoryResult decode_oa_job_inventory_observe_inventory_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobInventoryObserveInventoryResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_inventory_observation(r);
             } else {
                 r.refuse("unknown_field");
             }
@@ -4911,6 +7202,181 @@ inline OAJobOperatorCancelOperationResult decode_oa_job_operator_cancel_operatio
     return v;
 }
 
+inline OAJobOperatorListAccountUnitsResult decode_oa_job_operator_list_account_units_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorListAccountUnitsResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_work_unit_page(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAJobOperatorReadAccountUnitResult decode_oa_job_operator_read_account_unit_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorReadAccountUnitResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_work_tree(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAJobOperatorPauseOperationResult decode_oa_job_operator_pause_operation_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorPauseOperationResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_operator_intent(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAJobOperatorResumeOperationResult decode_oa_job_operator_resume_operation_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorResumeOperationResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_operator_intent(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
+inline OAJobOperatorObserveAccountInventoryResult decode_oa_job_operator_observe_account_inventory_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAJobOperatorObserveAccountInventoryResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_inventory_observation(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 inline std::string encode_binary(const std::vector<std::uint8_t>& value){
  const char* alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
  std::string out;
@@ -4930,7 +7396,8 @@ inline std::vector<std::uint8_t> decode_binary(const std::string& text){
   }
   out.push_back(static_cast<std::uint8_t>(v>>16));if(pad<2)out.push_back(static_cast<std::uint8_t>(v>>8));if(!pad)out.push_back(static_cast<std::uint8_t>(v));
  }
- if(encode_binary(out)!=text)refuse("bad_binary");return out;
+ if(encode_binary(out)!=text)refuse("bad_binary");
+ return out;
 }
 
 }  // namespace detail
@@ -4981,6 +7448,21 @@ template <> inline Submission from_json<Submission>(std::string_view data) {
     detail::Reader r{data};
     r.skip_ws();
     Submission v = detail::decode_submission(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SubmissionWithExtensions& v) {
+    std::string out;
+    detail::enc_submission_with_extensions(out, v, 0);
+    return out;
+}
+
+template <> inline SubmissionWithExtensions from_json<SubmissionWithExtensions>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SubmissionWithExtensions v = detail::decode_submission_with_extensions(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -5041,6 +7523,51 @@ template <> inline CancellationResult from_json<CancellationResult>(std::string_
     detail::Reader r{data};
     r.skip_ws();
     CancellationResult v = detail::decode_cancellation_result(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SetMember& v) {
+    std::string out;
+    detail::enc_set_member(out, v, 0);
+    return out;
+}
+
+template <> inline SetMember from_json<SetMember>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SetMember v = detail::decode_set_member(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const JobSet& v) {
+    std::string out;
+    detail::enc_job_set(out, v, 0);
+    return out;
+}
+
+template <> inline JobSet from_json<JobSet>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    JobSet v = detail::decode_job_set(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const SetAcceptance& v) {
+    std::string out;
+    detail::enc_set_acceptance(out, v, 0);
+    return out;
+}
+
+template <> inline SetAcceptance from_json<SetAcceptance>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    SetAcceptance v = detail::decode_set_acceptance(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -5166,6 +7693,36 @@ template <> inline WorkObservation from_json<WorkObservation>(std::string_view d
     return v;
 }
 
+inline std::string to_json(const TreeNode& v) {
+    std::string out;
+    detail::enc_tree_node(out, v, 0);
+    return out;
+}
+
+template <> inline TreeNode from_json<TreeNode>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    TreeNode v = detail::decode_tree_node(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const WorkTree& v) {
+    std::string out;
+    detail::enc_work_tree(out, v, 0);
+    return out;
+}
+
+template <> inline WorkTree from_json<WorkTree>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    WorkTree v = detail::decode_work_tree(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const InventoryPage& v) {
     std::string out;
     detail::enc_inventory_page(out, v, 0);
@@ -5181,6 +7738,21 @@ template <> inline InventoryPage from_json<InventoryPage>(std::string_view data)
     return v;
 }
 
+inline std::string to_json(const InventoryObservation& v) {
+    std::string out;
+    detail::enc_inventory_observation(out, v, 0);
+    return out;
+}
+
+template <> inline InventoryObservation from_json<InventoryObservation>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    InventoryObservation v = detail::decode_inventory_observation(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const OperatorCancellation& v) {
     std::string out;
     detail::enc_operator_cancellation(out, v, 0);
@@ -5191,6 +7763,51 @@ template <> inline OperatorCancellation from_json<OperatorCancellation>(std::str
     detail::Reader r{data};
     r.skip_ws();
     OperatorCancellation v = detail::decode_operator_cancellation(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const OperatorIntent& v) {
+    std::string out;
+    detail::enc_operator_intent(out, v, 0);
+    return out;
+}
+
+template <> inline OperatorIntent from_json<OperatorIntent>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    OperatorIntent v = detail::decode_operator_intent(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const WorkUnit& v) {
+    std::string out;
+    detail::enc_work_unit(out, v, 0);
+    return out;
+}
+
+template <> inline WorkUnit from_json<WorkUnit>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    WorkUnit v = detail::decode_work_unit(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const WorkUnitPage& v) {
+    std::string out;
+    detail::enc_work_unit_page(out, v, 0);
+    return out;
+}
+
+template <> inline WorkUnitPage from_json<WorkUnitPage>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    WorkUnitPage v = detail::decode_work_unit_page(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -5293,16 +7910,54 @@ inline std::string service_name(std::string_view frame){return detail::service_p
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+struct ServiceRetime {
+ OAServiceFrame& request;
+ void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
+  request.timeout_ms=remaining_ms;
+  rebuilt.clear();
+  enc_oa_service_frame(rebuilt,request,0);
+  service_payload(rebuilt);
+ }
+};
+template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
+ return Access::exchange(transport,frame,ServiceRetime{request});
+}
+template<class Transport>
+decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
+ return transport.exchange_frame(frame);
+}
 inline Raw service_response(std::string_view frame,std::string_view service,std::string_view method){
  Reader r{frame};r.skip_ws();auto v=decode_oa_service_reply(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");if(v.version!=1)throw DispatchError("unknown_version");if(v.service!=service||v.method!=method)throw DispatchError("mismatched_response");
  if(!v.ok){Reader e{v.payload};e.depth=1;e.skip_ws();auto error=decode_oa_service_error(e);e.skip_ws();if(e.pos!=e.buf.size())e.refuse("trailing_bytes");if(error.code.empty())throw DispatchError("invalid_error");throw ServiceError(error.code,error.message);}return v.payload;
 }
 inline std::string service_reply(const OAServiceFrame& request,const Raw& payload,const ServiceError* error=nullptr){
  OAServiceReply reply;reply.version=1;reply.service=request.service;reply.method=request.method;reply.ok=error==nullptr;reply.payload=payload;
- if(error){OAServiceError e;e.code=error->code.empty()?"handler_error":error->code;e.message=error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
+ if(error){OAServiceError e;e.code=error->code.empty()?"internal":error->code;e.message=error->code.empty()?"handler failed":error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
  std::string frame;enc_oa_service_reply(frame,reply,0);Reader r{frame};r.skip_ws();decode_oa_service_reply(r);return frame;
 }
 }  // namespace detail
+// The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5):
+// the caller's remaining time the frame carried as timeout_ms, and a flag the
+// receiver sets when the caller's connection closes. A handler reads it
+// through call_context() and stops its work once done().
+struct CallContext{
+ std::optional<std::chrono::steady_clock::time_point> deadline;
+ const std::atomic<bool>* closed=nullptr;
+ // Time left before the deadline, never below zero; none without one.
+ std::optional<std::chrono::milliseconds> remaining()const{if(!deadline)return std::nullopt;auto left=std::chrono::duration_cast<std::chrono::milliseconds>(*deadline-std::chrono::steady_clock::now());return left.count()<0?std::chrono::milliseconds(0):left;}
+ // Whether the caller's deadline passed or its connection closed.
+ bool done()const{if(closed&&closed->load())return true;return deadline&&std::chrono::steady_clock::now()>=*deadline;}
+};
+namespace detail {
+inline thread_local const CallContext* current_call=nullptr;
+struct CallScope{const CallContext* prior;explicit CallScope(const CallContext* c):prior(current_call){current_call=c;}~CallScope(){current_call=prior;}CallScope(const CallScope&)=delete;CallScope& operator=(const CallScope&)=delete;};
+inline CallContext call_context_of(const OAServiceFrame& v,const std::atomic<bool>* closed){CallContext c;c.closed=closed;if(v.timeout_ms&&*v.timeout_ms<=std::int64_t(86400000)*36500){auto ms=*v.timeout_ms<0?0:*v.timeout_ms;c.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(ms);}return c;}
+}  // namespace detail
+// The CallContext of the handler call running on this thread; outside one, a
+// context with no deadline that never closes.
+inline CallContext call_context(){return detail::current_call?*detail::current_call:CallContext{};}
 
 // The base-protocol service every dispatcher answers beside its own.
 inline constexpr std::string_view kEndpointContract="abstraction.facade/endpoint@1";
@@ -5359,29 +8014,43 @@ virtual HistoryWindow get_history_window()=0;
 virtual AcceptanceResult submit(const Submission& submission)=0;
 virtual AcceptanceResult reconcile(const RequestIdentity& identity)=0;
 virtual CancellationResult cancel_work(const RequestIdentity& identity)=0;
+virtual SetAcceptance submit_set(const JobSet& job_set)=0;
+virtual AcceptanceResult submit_with_extensions(const SubmissionWithExtensions& request)=0;
 };
 template<class Transport>struct RecoverableAcceptanceClient:RecoverableAcceptance{Transport& transport_;explicit RecoverableAcceptanceClient(Transport&t):transport_(t){}
 HistoryWindow get_history_window()override{detail::OARecoverableAcceptanceGetHistoryWindowArguments args;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/acceptance@1";v.method="GetHistoryWindow";detail::enc_oa_recoverable_acceptance_get_history_window_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_get_history_window_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_get_history_window_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 AcceptanceResult submit(const Submission& submission)override{detail::OARecoverableAcceptanceSubmitArguments args;
 args.submission=submission;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/acceptance@1";v.method="Submit";detail::enc_oa_recoverable_acceptance_submit_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_submit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_submit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 AcceptanceResult reconcile(const RequestIdentity& identity)override{detail::OARecoverableAcceptanceReconcileArguments args;
 args.identity=identity;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/acceptance@1";v.method="Reconcile";detail::enc_oa_recoverable_acceptance_reconcile_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_reconcile_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_reconcile_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 CancellationResult cancel_work(const RequestIdentity& identity)override{detail::OARecoverableAcceptanceCancelWorkArguments args;
 args.identity=identity;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/acceptance@1";v.method="CancelWork";detail::enc_oa_recoverable_acceptance_cancel_work_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_cancel_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_cancel_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+SetAcceptance submit_set(const JobSet& job_set)override{detail::OARecoverableAcceptanceSubmitSetArguments args;
+args.job_set=job_set;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/acceptance@1";v.method="SubmitSet";detail::enc_oa_recoverable_acceptance_submit_set_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_submit_set_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+AcceptanceResult submit_with_extensions(const SubmissionWithExtensions& request)override{detail::OARecoverableAcceptanceSubmitWithExtensionsArguments args;
+args.request=request;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/acceptance@1";v.method="SubmitWithExtensions";detail::enc_oa_recoverable_acceptance_submit_with_extensions_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_recoverable_acceptance_submit_with_extensions_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -5391,7 +8060,7 @@ struct RecoverableAcceptanceDispatcher:FrameWriter,FrameExchanger{RecoverableAcc
 template<class H,class=decltype(static_cast<RecoverableAcceptance&>(*static_cast<H*>(nullptr)))>explicit RecoverableAcceptanceDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.job/acceptance@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:f196a1acc81c8a98874656274611f6bfe5cc8a1e59a8a9e300c7185624fd7834";}
+std::string describe_service_definition_hash()const{return "sha256:6feb4233377b4653f948d0ae4ac6ba7aa8396c345b292c6d4d0e93e28e48aa26";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.job/acceptance@1")throw DispatchError("unknown_service");
 if(v.method=="GetHistoryWindow"){
@@ -5402,8 +8071,17 @@ if(v.method=="Reconcile"){
 throw DispatchError("wrong_mode");}
 if(v.method=="CancelWork"){
 throw DispatchError("wrong_mode");}
+if(v.method=="SubmitSet"){
+throw DispatchError("wrong_mode");}
+if(v.method=="SubmitWithExtensions"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/acceptance@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/acceptance@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="GetHistoryWindow"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_recoverable_acceptance_get_history_window_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_get_history_window(args);return detail::service_reply(v,payload);}
@@ -5413,6 +8091,10 @@ if(v.method=="Reconcile"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_recoverable_acceptance_reconcile_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_reconcile(args);return detail::service_reply(v,payload);}
 if(v.method=="CancelWork"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_recoverable_acceptance_cancel_work_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_cancel_work(args);return detail::service_reply(v,payload);}
+if(v.method=="SubmitSet"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_recoverable_acceptance_submit_set_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_submit_set(args);return detail::service_reply(v,payload);}
+if(v.method=="SubmitWithExtensions"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_recoverable_acceptance_submit_with_extensions_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_submit_with_extensions(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -5421,7 +8103,7 @@ Raw invoke_get_history_window(const detail::OARecoverableAcceptanceGetHistoryWin
 HistoryWindow result{};
 try{
 result=handler.get_history_window();
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARecoverableAcceptanceGetHistoryWindowResult value;
 value.value=result;
@@ -5432,7 +8114,7 @@ Raw invoke_submit(const detail::OARecoverableAcceptanceSubmitArguments&args){
 AcceptanceResult result{};
 try{
 result=handler.submit(args.submission);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARecoverableAcceptanceSubmitResult value;
 value.value=result;
@@ -5443,7 +8125,7 @@ Raw invoke_reconcile(const detail::OARecoverableAcceptanceReconcileArguments&arg
 AcceptanceResult result{};
 try{
 result=handler.reconcile(args.identity);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARecoverableAcceptanceReconcileResult value;
 value.value=result;
@@ -5454,11 +8136,33 @@ Raw invoke_cancel_work(const detail::OARecoverableAcceptanceCancelWorkArguments&
 CancellationResult result{};
 try{
 result=handler.cancel_work(args.identity);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARecoverableAcceptanceCancelWorkResult value;
 value.value=result;
 Raw payload;detail::enc_oa_recoverable_acceptance_cancel_work_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_recoverable_acceptance_cancel_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_submit_set(const detail::OARecoverableAcceptanceSubmitSetArguments&args){
+SetAcceptance result{};
+try{
+result=handler.submit_set(args.job_set);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OARecoverableAcceptanceSubmitSetResult value;
+value.value=result;
+Raw payload;detail::enc_oa_recoverable_acceptance_submit_set_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_recoverable_acceptance_submit_set_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_submit_with_extensions(const detail::OARecoverableAcceptanceSubmitWithExtensionsArguments&args){
+AcceptanceResult result{};
+try{
+result=handler.submit_with_extensions(args.request);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OARecoverableAcceptanceSubmitWithExtensionsResult value;
+value.value=result;
+Raw payload;detail::enc_oa_recoverable_acceptance_submit_with_extensions_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_recoverable_acceptance_submit_with_extensions_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:
@@ -5471,12 +8175,15 @@ virtual ObservationResult observe_work(const RequestIdentity& identity)=0;
 virtual WorkObservation follow_work(const RequestIdentity& identity,const std::string& after,const std::int64_t& wait_ms)=0;
 virtual ResultRead read_result(const RequestIdentity& identity,const std::int64_t& offset,const std::int64_t& max_bytes)=0;
 virtual ResultLink link_result(const RequestIdentity& identity,const std::string& destination)=0;
+virtual InventoryPage children(const RequestIdentity& parent,const std::string& cursor)=0;
+virtual WorkTree tree(const RequestIdentity& identity)=0;
+virtual WorkObservation follow_job(const RequestIdentity& identity,const std::string& after,const std::int64_t& wait_ms)=0;
 };
 template<class Transport>struct OperationControlClient:OperationControl{Transport& transport_;explicit OperationControlClient(Transport&t):transport_(t){}
 ObservationResult observe_work(const RequestIdentity& identity)override{detail::OAOperationControlObserveWorkArguments args;
 args.identity=identity;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="ObserveWork";detail::enc_oa_operation_control_observe_work_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_observe_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_observe_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 WorkObservation follow_work(const RequestIdentity& identity,const std::string& after,const std::int64_t& wait_ms)override{detail::OAOperationControlFollowWorkArguments args;
@@ -5484,7 +8191,7 @@ args.identity=identity;
 args.after=after;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="FollowWork";detail::enc_oa_operation_control_follow_work_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_follow_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_follow_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ResultRead read_result(const RequestIdentity& identity,const std::int64_t& offset,const std::int64_t& max_bytes)override{detail::OAOperationControlReadResultArguments args;
@@ -5492,14 +8199,35 @@ args.identity=identity;
 args.offset=offset;
 args.max_bytes=max_bytes;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="ReadResult";detail::enc_oa_operation_control_read_result_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_read_result_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_read_result_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ResultLink link_result(const RequestIdentity& identity,const std::string& destination)override{detail::OAOperationControlLinkResultArguments args;
 args.identity=identity;
 args.destination=destination;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="LinkResult";detail::enc_oa_operation_control_link_result_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_link_result_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_link_result_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+InventoryPage children(const RequestIdentity& parent,const std::string& cursor)override{detail::OAOperationControlChildrenArguments args;
+args.parent=parent;
+args.cursor=cursor;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="Children";detail::enc_oa_operation_control_children_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_children_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+WorkTree tree(const RequestIdentity& identity)override{detail::OAOperationControlTreeArguments args;
+args.identity=identity;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="Tree";detail::enc_oa_operation_control_tree_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_tree_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+WorkObservation follow_job(const RequestIdentity& identity,const std::string& after,const std::int64_t& wait_ms)override{detail::OAOperationControlFollowJobArguments args;
+args.identity=identity;
+args.after=after;
+args.wait_ms=wait_ms;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operations@1";v.method="FollowJob";detail::enc_oa_operation_control_follow_job_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_operation_control_follow_job_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 auto follow_work_pages(const RequestIdentity& identity,const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAOperationControlFollowWorkArguments _observe_args;
@@ -5510,6 +8238,14 @@ using PageType=WorkObservation;struct Range {struct End{};struct Iterator {Opera
 Iterator& operator++(){if(!*closed){auto page=client->follow_work(args->identity,args->after,args->wait_ms);args->after=page.next;*value=page;}return *this;}
 const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
 };OperationControlClient* client;detail::OAOperationControlFollowWorkArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
+auto follow_job_pages(const RequestIdentity& identity,const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAOperationControlFollowJobArguments _observe_args;
+_observe_args.identity=identity;
+_observe_args.after=after;
+_observe_args.wait_ms=wait_ms;
+using PageType=WorkObservation;struct Range {struct End{};struct Iterator {OperationControlClient* client;detail::OAOperationControlFollowJobArguments* args;PageType* value;bool* closed;
+Iterator& operator++(){if(!*closed){auto page=client->follow_job(args->identity,args->after,args->wait_ms);args->after=page.next;*value=page;}return *this;}
+const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
+};OperationControlClient* client;detail::OAOperationControlFollowJobArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
 };
 struct OperationControlService{inline static constexpr std::string_view kWireName="abstraction.job/operations@1";inline static constexpr std::string_view kCapability="abstraction.job";template<class Transport>using Client=OperationControlClient<Transport>;};
 struct OperationControlDispatcher:FrameWriter,FrameExchanger{OperationControl&handler;explicit OperationControlDispatcher(OperationControl&h):handler(h){}
@@ -5517,7 +8253,7 @@ struct OperationControlDispatcher:FrameWriter,FrameExchanger{OperationControl&ha
 template<class H,class=decltype(static_cast<OperationControl&>(*static_cast<H*>(nullptr)))>explicit OperationControlDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.job/operations@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:6af0b75fd6a83f8d3bc1122613d031426ef55811615771a35371a01b63dbff17";}
+std::string describe_service_definition_hash()const{return "sha256:81e3d3e24aed48464869646b9cb817a4e4c030b0ad6ea19b1edc74eb92f6ce5f";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.job/operations@1")throw DispatchError("unknown_service");
 if(v.method=="ObserveWork"){
@@ -5528,8 +8264,19 @@ if(v.method=="ReadResult"){
 throw DispatchError("wrong_mode");}
 if(v.method=="LinkResult"){
 throw DispatchError("wrong_mode");}
+if(v.method=="Children"){
+throw DispatchError("wrong_mode");}
+if(v.method=="Tree"){
+throw DispatchError("wrong_mode");}
+if(v.method=="FollowJob"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/operations@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/operations@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ObserveWork"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_operation_control_observe_work_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_work(args);return detail::service_reply(v,payload);}
@@ -5539,6 +8286,12 @@ if(v.method=="ReadResult"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_operation_control_read_result_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_read_result(args);return detail::service_reply(v,payload);}
 if(v.method=="LinkResult"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_operation_control_link_result_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_link_result(args);return detail::service_reply(v,payload);}
+if(v.method=="Children"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_operation_control_children_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_children(args);return detail::service_reply(v,payload);}
+if(v.method=="Tree"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_operation_control_tree_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_tree(args);return detail::service_reply(v,payload);}
+if(v.method=="FollowJob"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_operation_control_follow_job_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_follow_job(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -5546,7 +8299,7 @@ Raw invoke_observe_work(const detail::OAOperationControlObserveWorkArguments&arg
 ObservationResult result{};
 try{
 result=handler.observe_work(args.identity);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAOperationControlObserveWorkResult value;
 value.value=result;
@@ -5557,7 +8310,7 @@ Raw invoke_follow_work(const detail::OAOperationControlFollowWorkArguments&args)
 WorkObservation result{};
 try{
 result=handler.follow_work(args.identity,args.after,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAOperationControlFollowWorkResult value;
 value.value=result;
@@ -5568,7 +8321,7 @@ Raw invoke_read_result(const detail::OAOperationControlReadResultArguments&args)
 ResultRead result{};
 try{
 result=handler.read_result(args.identity,args.offset,args.max_bytes);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAOperationControlReadResultResult value;
 value.value=result;
@@ -5579,11 +8332,44 @@ Raw invoke_link_result(const detail::OAOperationControlLinkResultArguments&args)
 ResultLink result{};
 try{
 result=handler.link_result(args.identity,args.destination);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAOperationControlLinkResultResult value;
 value.value=result;
 Raw payload;detail::enc_oa_operation_control_link_result_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_operation_control_link_result_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_children(const detail::OAOperationControlChildrenArguments&args){
+InventoryPage result{};
+try{
+result=handler.children(args.parent,args.cursor);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAOperationControlChildrenResult value;
+value.value=result;
+Raw payload;detail::enc_oa_operation_control_children_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_operation_control_children_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_tree(const detail::OAOperationControlTreeArguments&args){
+WorkTree result{};
+try{
+result=handler.tree(args.identity);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAOperationControlTreeResult value;
+value.value=result;
+Raw payload;detail::enc_oa_operation_control_tree_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_operation_control_tree_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_follow_job(const detail::OAOperationControlFollowJobArguments&args){
+WorkObservation result{};
+try{
+result=handler.follow_job(args.identity,args.after,args.wait_ms);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAOperationControlFollowJobResult value;
+value.value=result;
+Raw payload;detail::enc_oa_operation_control_follow_job_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_operation_control_follow_job_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:
@@ -5593,15 +8379,30 @@ std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_
 };
 struct JobInventory{virtual ~JobInventory()=default;
 virtual InventoryPage list_work(const std::string& cursor,const std::int64_t& limit)=0;
+virtual InventoryObservation observe_inventory(const std::string& after,const std::int64_t& wait_ms)=0;
 };
 template<class Transport>struct JobInventoryClient:JobInventory{Transport& transport_;explicit JobInventoryClient(Transport&t):transport_(t){}
 InventoryPage list_work(const std::string& cursor,const std::int64_t& limit)override{detail::OAJobInventoryListWorkArguments args;
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/inventory@1";v.method="ListWork";detail::enc_oa_job_inventory_list_work_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_inventory_list_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_inventory_list_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
+InventoryObservation observe_inventory(const std::string& after,const std::int64_t& wait_ms)override{detail::OAJobInventoryObserveInventoryArguments args;
+args.after=after;
+args.wait_ms=wait_ms;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/inventory@1";v.method="ObserveInventory";detail::enc_oa_job_inventory_observe_inventory_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_inventory_observe_inventory_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+auto observe_inventory_pages(const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAJobInventoryObserveInventoryArguments _observe_args;
+_observe_args.after=after;
+_observe_args.wait_ms=wait_ms;
+using PageType=InventoryObservation;struct Range {struct End{};struct Iterator {JobInventoryClient* client;detail::OAJobInventoryObserveInventoryArguments* args;PageType* value;bool* closed;
+Iterator& operator++(){if(!*closed){auto page=client->observe_inventory(args->after,args->wait_ms);args->after=page.next;*value=page;}return *this;}
+const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
+};JobInventoryClient* client;detail::OAJobInventoryObserveInventoryArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
 };
 struct JobInventoryService{inline static constexpr std::string_view kWireName="abstraction.job/inventory@1";inline static constexpr std::string_view kCapability="abstraction.job";template<class Transport>using Client=JobInventoryClient<Transport>;};
 struct JobInventoryDispatcher:FrameWriter,FrameExchanger{JobInventory&handler;explicit JobInventoryDispatcher(JobInventory&h):handler(h){}
@@ -5609,16 +8410,25 @@ struct JobInventoryDispatcher:FrameWriter,FrameExchanger{JobInventory&handler;ex
 template<class H,class=decltype(static_cast<JobInventory&>(*static_cast<H*>(nullptr)))>explicit JobInventoryDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.job/inventory@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:07cb9fe71e772df6307637a1b8ac3fa0a2b02dd7971f67a85e637965de0993f2";}
+std::string describe_service_definition_hash()const{return "sha256:6c449eaf0b7594e200158b36bc8b3ca62b77799c263c4155c89cddd45d835018";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.job/inventory@1")throw DispatchError("unknown_service");
 if(v.method=="ListWork"){
 throw DispatchError("wrong_mode");}
+if(v.method=="ObserveInventory"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/inventory@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/inventory@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ListWork"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_inventory_list_work_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_work(args);return detail::service_reply(v,payload);}
+if(v.method=="ObserveInventory"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_inventory_observe_inventory_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_inventory(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -5626,11 +8436,22 @@ Raw invoke_list_work(const detail::OAJobInventoryListWorkArguments&args){
 InventoryPage result{};
 try{
 result=handler.list_work(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAJobInventoryListWorkResult value;
 value.value=result;
 Raw payload;detail::enc_oa_job_inventory_list_work_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_inventory_list_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_observe_inventory(const detail::OAJobInventoryObserveInventoryArguments&args){
+InventoryObservation result{};
+try{
+result=handler.observe_inventory(args.after,args.wait_ms);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAJobInventoryObserveInventoryResult value;
+value.value=result;
+Raw payload;detail::enc_oa_job_inventory_observe_inventory_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_inventory_observe_inventory_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:
@@ -5641,21 +8462,65 @@ std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_
 struct JobOperator{virtual ~JobOperator()=default;
 virtual InventoryPage list_account_work(const std::string& cursor,const std::int64_t& limit)=0;
 virtual OperatorCancellation cancel_operation(const std::string& operation_id)=0;
+virtual WorkUnitPage list_account_units(const std::string& cursor,const std::int64_t& limit)=0;
+virtual WorkTree read_account_unit(const std::string& operation_id)=0;
+virtual OperatorIntent pause_operation(const std::string& operation_id)=0;
+virtual OperatorIntent resume_operation(const std::string& operation_id)=0;
+virtual InventoryObservation observe_account_inventory(const std::string& after,const std::int64_t& wait_ms)=0;
 };
 template<class Transport>struct JobOperatorClient:JobOperator{Transport& transport_;explicit JobOperatorClient(Transport&t):transport_(t){}
 InventoryPage list_account_work(const std::string& cursor,const std::int64_t& limit)override{detail::OAJobOperatorListAccountWorkArguments args;
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="ListAccountWork";detail::enc_oa_job_operator_list_account_work_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_list_account_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_list_account_work_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 OperatorCancellation cancel_operation(const std::string& operation_id)override{detail::OAJobOperatorCancelOperationArguments args;
 args.operation_id=operation_id;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="CancelOperation";detail::enc_oa_job_operator_cancel_operation_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_cancel_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_cancel_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
+WorkUnitPage list_account_units(const std::string& cursor,const std::int64_t& limit)override{detail::OAJobOperatorListAccountUnitsArguments args;
+args.cursor=cursor;
+args.limit=limit;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="ListAccountUnits";detail::enc_oa_job_operator_list_account_units_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_list_account_units_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+WorkTree read_account_unit(const std::string& operation_id)override{detail::OAJobOperatorReadAccountUnitArguments args;
+args.operation_id=operation_id;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="ReadAccountUnit";detail::enc_oa_job_operator_read_account_unit_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_read_account_unit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+OperatorIntent pause_operation(const std::string& operation_id)override{detail::OAJobOperatorPauseOperationArguments args;
+args.operation_id=operation_id;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="PauseOperation";detail::enc_oa_job_operator_pause_operation_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_pause_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+OperatorIntent resume_operation(const std::string& operation_id)override{detail::OAJobOperatorResumeOperationArguments args;
+args.operation_id=operation_id;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="ResumeOperation";detail::enc_oa_job_operator_resume_operation_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_resume_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+InventoryObservation observe_account_inventory(const std::string& after,const std::int64_t& wait_ms)override{detail::OAJobOperatorObserveAccountInventoryArguments args;
+args.after=after;
+args.wait_ms=wait_ms;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.job/operator@1";v.method="ObserveAccountInventory";detail::enc_oa_job_operator_observe_account_inventory_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_job_operator_observe_account_inventory_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+auto observe_account_inventory_pages(const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OAJobOperatorObserveAccountInventoryArguments _observe_args;
+_observe_args.after=after;
+_observe_args.wait_ms=wait_ms;
+using PageType=InventoryObservation;struct Range {struct End{};struct Iterator {JobOperatorClient* client;detail::OAJobOperatorObserveAccountInventoryArguments* args;PageType* value;bool* closed;
+Iterator& operator++(){if(!*closed){auto page=client->observe_account_inventory(args->after,args->wait_ms);args->after=page.next;*value=page;}return *this;}
+const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
+};JobOperatorClient* client;detail::OAJobOperatorObserveAccountInventoryArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
 };
 struct JobOperatorService{inline static constexpr std::string_view kWireName="abstraction.job/operator@1";inline static constexpr std::string_view kCapability="abstraction.job";template<class Transport>using Client=JobOperatorClient<Transport>;};
 struct JobOperatorDispatcher:FrameWriter,FrameExchanger{JobOperator&handler;explicit JobOperatorDispatcher(JobOperator&h):handler(h){}
@@ -5663,20 +8528,45 @@ struct JobOperatorDispatcher:FrameWriter,FrameExchanger{JobOperator&handler;expl
 template<class H,class=decltype(static_cast<JobOperator&>(*static_cast<H*>(nullptr)))>explicit JobOperatorDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.job/operator@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:7814475130eec25de9881cfef5bdf0139e5818bba5bd8e3f1d2dfd7982a9d187";}
+std::string describe_service_definition_hash()const{return "sha256:3d2eca30967f241147ea02abefcf31b196ecd49d488b7166a3739189e38f5d38";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.job/operator@1")throw DispatchError("unknown_service");
 if(v.method=="ListAccountWork"){
 throw DispatchError("wrong_mode");}
 if(v.method=="CancelOperation"){
 throw DispatchError("wrong_mode");}
+if(v.method=="ListAccountUnits"){
+throw DispatchError("wrong_mode");}
+if(v.method=="ReadAccountUnit"){
+throw DispatchError("wrong_mode");}
+if(v.method=="PauseOperation"){
+throw DispatchError("wrong_mode");}
+if(v.method=="ResumeOperation"){
+throw DispatchError("wrong_mode");}
+if(v.method=="ObserveAccountInventory"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/operator@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.job/operator@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="ListAccountWork"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_list_account_work_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_account_work(args);return detail::service_reply(v,payload);}
 if(v.method=="CancelOperation"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_cancel_operation_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_cancel_operation(args);return detail::service_reply(v,payload);}
+if(v.method=="ListAccountUnits"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_list_account_units_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_list_account_units(args);return detail::service_reply(v,payload);}
+if(v.method=="ReadAccountUnit"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_read_account_unit_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_read_account_unit(args);return detail::service_reply(v,payload);}
+if(v.method=="PauseOperation"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_pause_operation_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_pause_operation(args);return detail::service_reply(v,payload);}
+if(v.method=="ResumeOperation"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_resume_operation_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_resume_operation(args);return detail::service_reply(v,payload);}
+if(v.method=="ObserveAccountInventory"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_job_operator_observe_account_inventory_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_account_inventory(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -5684,7 +8574,7 @@ Raw invoke_list_account_work(const detail::OAJobOperatorListAccountWorkArguments
 InventoryPage result{};
 try{
 result=handler.list_account_work(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAJobOperatorListAccountWorkResult value;
 value.value=result;
@@ -5695,11 +8585,66 @@ Raw invoke_cancel_operation(const detail::OAJobOperatorCancelOperationArguments&
 OperatorCancellation result{};
 try{
 result=handler.cancel_operation(args.operation_id);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAJobOperatorCancelOperationResult value;
 value.value=result;
 Raw payload;detail::enc_oa_job_operator_cancel_operation_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_operator_cancel_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_list_account_units(const detail::OAJobOperatorListAccountUnitsArguments&args){
+WorkUnitPage result{};
+try{
+result=handler.list_account_units(args.cursor,args.limit);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAJobOperatorListAccountUnitsResult value;
+value.value=result;
+Raw payload;detail::enc_oa_job_operator_list_account_units_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_operator_list_account_units_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_read_account_unit(const detail::OAJobOperatorReadAccountUnitArguments&args){
+WorkTree result{};
+try{
+result=handler.read_account_unit(args.operation_id);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAJobOperatorReadAccountUnitResult value;
+value.value=result;
+Raw payload;detail::enc_oa_job_operator_read_account_unit_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_operator_read_account_unit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_pause_operation(const detail::OAJobOperatorPauseOperationArguments&args){
+OperatorIntent result{};
+try{
+result=handler.pause_operation(args.operation_id);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAJobOperatorPauseOperationResult value;
+value.value=result;
+Raw payload;detail::enc_oa_job_operator_pause_operation_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_operator_pause_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_resume_operation(const detail::OAJobOperatorResumeOperationArguments&args){
+OperatorIntent result{};
+try{
+result=handler.resume_operation(args.operation_id);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAJobOperatorResumeOperationResult value;
+value.value=result;
+Raw payload;detail::enc_oa_job_operator_resume_operation_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_operator_resume_operation_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_observe_account_inventory(const detail::OAJobOperatorObserveAccountInventoryArguments&args){
+InventoryObservation result{};
+try{
+result=handler.observe_account_inventory(args.after,args.wait_ms);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAJobOperatorObserveAccountInventoryResult value;
+value.value=result;
+Raw payload;detail::enc_oa_job_operator_observe_account_inventory_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_job_operator_observe_account_inventory_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:
@@ -5721,6 +8666,13 @@ inline std::string encode_submission_at(const Submission& v,int depth){detail::R
 }  // namespace detail
 inline std::string encode_submission(const Submission& v){return detail::encode_submission_at(v,0)+"\n";}
 inline Submission decode_submission(std::string_view in){std::size_t n=0;auto v=detail::decode_submission_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SubmissionWithExtensions decode_submission_with_extensions_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_submission_with_extensions(r);consumed=r.pos;return v;}
+inline std::string encode_submission_with_extensions_at(const SubmissionWithExtensions& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_submission_with_extensions(out,v,depth);std::size_t n=0;decode_submission_with_extensions_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_submission_with_extensions(const SubmissionWithExtensions& v){return detail::encode_submission_with_extensions_at(v,0)+"\n";}
+inline SubmissionWithExtensions decode_submission_with_extensions(std::string_view in){std::size_t n=0;auto v=detail::decode_submission_with_extensions_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
 inline Receipt decode_receipt_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_receipt(r);consumed=r.pos;return v;}
@@ -5749,6 +8701,27 @@ inline std::string encode_cancellation_result_at(const CancellationResult& v,int
 }  // namespace detail
 inline std::string encode_cancellation_result(const CancellationResult& v){return detail::encode_cancellation_result_at(v,0)+"\n";}
 inline CancellationResult decode_cancellation_result(std::string_view in){std::size_t n=0;auto v=detail::decode_cancellation_result_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SetMember decode_set_member_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_set_member(r);consumed=r.pos;return v;}
+inline std::string encode_set_member_at(const SetMember& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_set_member(out,v,depth);std::size_t n=0;decode_set_member_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_set_member(const SetMember& v){return detail::encode_set_member_at(v,0)+"\n";}
+inline SetMember decode_set_member(std::string_view in){std::size_t n=0;auto v=detail::decode_set_member_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline JobSet decode_job_set_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_job_set(r);consumed=r.pos;return v;}
+inline std::string encode_job_set_at(const JobSet& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_job_set(out,v,depth);std::size_t n=0;decode_job_set_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_job_set(const JobSet& v){return detail::encode_job_set_at(v,0)+"\n";}
+inline JobSet decode_job_set(std::string_view in){std::size_t n=0;auto v=detail::decode_job_set_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline SetAcceptance decode_set_acceptance_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_set_acceptance(r);consumed=r.pos;return v;}
+inline std::string encode_set_acceptance_at(const SetAcceptance& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_set_acceptance(out,v,depth);std::size_t n=0;decode_set_acceptance_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_set_acceptance(const SetAcceptance& v){return detail::encode_set_acceptance_at(v,0)+"\n";}
+inline SetAcceptance decode_set_acceptance(std::string_view in){std::size_t n=0;auto v=detail::decode_set_acceptance_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
 inline WorkProgress decode_work_progress_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_work_progress(r);consumed=r.pos;return v;}
@@ -5807,6 +8780,20 @@ inline std::string encode_work_observation(const WorkObservation& v){return deta
 inline WorkObservation decode_work_observation(std::string_view in){std::size_t n=0;auto v=detail::decode_work_observation_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
+inline TreeNode decode_tree_node_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_tree_node(r);consumed=r.pos;return v;}
+inline std::string encode_tree_node_at(const TreeNode& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_tree_node(out,v,depth);std::size_t n=0;decode_tree_node_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_tree_node(const TreeNode& v){return detail::encode_tree_node_at(v,0)+"\n";}
+inline TreeNode decode_tree_node(std::string_view in){std::size_t n=0;auto v=detail::decode_tree_node_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline WorkTree decode_work_tree_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_work_tree(r);consumed=r.pos;return v;}
+inline std::string encode_work_tree_at(const WorkTree& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_work_tree(out,v,depth);std::size_t n=0;decode_work_tree_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_work_tree(const WorkTree& v){return detail::encode_work_tree_at(v,0)+"\n";}
+inline WorkTree decode_work_tree(std::string_view in){std::size_t n=0;auto v=detail::decode_work_tree_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
 inline InventoryPage decode_inventory_page_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_inventory_page(r);consumed=r.pos;return v;}
 inline std::string encode_inventory_page_at(const InventoryPage& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_inventory_page(out,v,depth);std::size_t n=0;decode_inventory_page_at(out,depth,64,n);return out;}
 }  // namespace detail
@@ -5814,10 +8801,38 @@ inline std::string encode_inventory_page(const InventoryPage& v){return detail::
 inline InventoryPage decode_inventory_page(std::string_view in){std::size_t n=0;auto v=detail::decode_inventory_page_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
+inline InventoryObservation decode_inventory_observation_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_inventory_observation(r);consumed=r.pos;return v;}
+inline std::string encode_inventory_observation_at(const InventoryObservation& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_inventory_observation(out,v,depth);std::size_t n=0;decode_inventory_observation_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_inventory_observation(const InventoryObservation& v){return detail::encode_inventory_observation_at(v,0)+"\n";}
+inline InventoryObservation decode_inventory_observation(std::string_view in){std::size_t n=0;auto v=detail::decode_inventory_observation_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
 inline OperatorCancellation decode_operator_cancellation_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_operator_cancellation(r);consumed=r.pos;return v;}
 inline std::string encode_operator_cancellation_at(const OperatorCancellation& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_operator_cancellation(out,v,depth);std::size_t n=0;decode_operator_cancellation_at(out,depth,64,n);return out;}
 }  // namespace detail
 inline std::string encode_operator_cancellation(const OperatorCancellation& v){return detail::encode_operator_cancellation_at(v,0)+"\n";}
 inline OperatorCancellation decode_operator_cancellation(std::string_view in){std::size_t n=0;auto v=detail::decode_operator_cancellation_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline OperatorIntent decode_operator_intent_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_operator_intent(r);consumed=r.pos;return v;}
+inline std::string encode_operator_intent_at(const OperatorIntent& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_operator_intent(out,v,depth);std::size_t n=0;decode_operator_intent_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_operator_intent(const OperatorIntent& v){return detail::encode_operator_intent_at(v,0)+"\n";}
+inline OperatorIntent decode_operator_intent(std::string_view in){std::size_t n=0;auto v=detail::decode_operator_intent_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline WorkUnit decode_work_unit_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_work_unit(r);consumed=r.pos;return v;}
+inline std::string encode_work_unit_at(const WorkUnit& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_work_unit(out,v,depth);std::size_t n=0;decode_work_unit_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_work_unit(const WorkUnit& v){return detail::encode_work_unit_at(v,0)+"\n";}
+inline WorkUnit decode_work_unit(std::string_view in){std::size_t n=0;auto v=detail::decode_work_unit_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline WorkUnitPage decode_work_unit_page_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_work_unit_page(r);consumed=r.pos;return v;}
+inline std::string encode_work_unit_page_at(const WorkUnitPage& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_work_unit_page(out,v,depth);std::size_t n=0;decode_work_unit_page_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_work_unit_page(const WorkUnitPage& v){return detail::encode_work_unit_page_at(v,0)+"\n";}
+inline WorkUnitPage decode_work_unit_page(std::string_view in){std::size_t n=0;auto v=detail::decode_work_unit_page_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 }  // namespace abstraction::job::acceptance

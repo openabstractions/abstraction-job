@@ -2,9 +2,11 @@ package job
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,16 +14,18 @@ import (
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // FileStore is the file binding of Store: one record per job under
 // <root>/jobs/<id>.json, every write a cas.Change on that file, so writers in
 // any process on this host apply their edit to the truth. <root>/work/<id> is
 // the name job <id> may spend on scratch. The layout is normative for anything
-// sharing the directory and is written in abstraction-job/README.md; nothing above Store
+// sharing the directory and is written in abstraction-job/CONTRACT.md; nothing above Store
 // may depend on it.
 type FileStore struct {
 	root string
+	key  string // the root as this process's change announcements name it
 	now  func() time.Time
 	list listCache
 }
@@ -93,7 +97,7 @@ func NewFileStore(root string) (*FileStore, error) {
 			return nil, err
 		}
 	}
-	return &FileStore{root: root, now: time.Now}, nil
+	return &FileStore{root: root, key: rootKey(root), now: time.Now}, nil
 }
 
 func (s *FileStore) Root() string { return s.root }
@@ -154,6 +158,7 @@ func (s *FileStore) Submit(r Record) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.changeHub().tryRearm()
 	err = cas.Write(path, nil, b)
 	if errors.Is(err, cas.ErrMoved) {
 		return "", fmt.Errorf("%w: %s already exists", ErrInvalid, r.ID)
@@ -161,11 +166,12 @@ func (s *FileStore) Submit(r Record) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.changeHub().announce()
 	return r.ID, nil
 }
 
 // readRecord reads one record file for Load; tests count reads through it.
-var readRecord = readFile
+var readRecord = io.ReadAll
 
 // Load never takes the lock: any process may read at any time, which is what
 // makes work observable from outside.
@@ -174,14 +180,38 @@ func (s *FileStore) Load(id string) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := readRecord(path)
+	hub := s.changeHub()
+	hub.tryRearm()
+	reading := hub.reading()
+	f, err := openRecord(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// A missing root is an outage. A missing record in the present
+		// root is a disappearance that can recover a missed notification.
+		if dir, dirErr := os.Stat(filepath.Dir(path)); dirErr == nil && dir.IsDir() {
+			s.list.recordRead(id, recordStamp{}, true)
+			reading.record(id, recordStamp{}, true)
+		}
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return Decode(b)
+	defer f.Close()
+	record, stamp, err := loadStoreRecord(f)
+	if err == nil {
+		s.list.recordRead(id, stamp, false)
+		reading.record(id, stamp, false)
+	}
+	return record, err
+}
+
+func loadStoreRecord(f *os.File) (*Record, recordStamp, error) {
+	b, err := readRecord(f)
+	if err != nil {
+		return nil, recordStamp{}, err
+	}
+	r, err := Decode(b)
+	return r, sha256.Sum256(b), err
 }
 
 func (s *FileStore) change(id string, edit func(*Record) error) (*Record, error) {
@@ -190,6 +220,7 @@ func (s *FileStore) change(id string, edit func(*Record) error) (*Record, error)
 		return nil, err
 	}
 	var out *Record
+	s.changeHub().tryRearm()
 	err = cas.Change(path, func(cur []byte) ([]byte, error) {
 		if cur == nil {
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -207,52 +238,91 @@ func (s *FileStore) change(id string, edit func(*Record) error) (*Record, error)
 	if err != nil {
 		return nil, err
 	}
+	s.changeHub().announce()
 	return out, nil
 }
 
 // List returns every job, oldest first, and *ErrUnreadable naming the ones it
-// could not decode. A record whose directory entry shows the size and settled
-// write time of the copy List last read is answered from that copy.
+// could not decode. Healthy settled records can reuse a decoded copy when
+// their held file stamp agrees.
 func (s *FileStore) List() ([]*Record, error) {
+	hub := s.changeHub()
+	hub.tryRearm()
+	return s.listRecords(hub, nil)
+}
+
+func (s *FileStore) listRecords(hub *changeHub, except *StoreChanges) ([]*Record, error) {
+	order := s.list.start()
+	reading := hub.reading()
 	// Taken before the listing: every write after it carries a later write time.
 	now := listNow()
-	entries, err := os.ReadDir(filepath.Join(s.root, "jobs"))
+	dir, err := os.Open(filepath.Join(s.root, "jobs"))
 	if err != nil {
 		return nil, err
 	}
+	defer dir.Close()
+	directory, err := dir.Stat()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	cache := s.list.begin(order, reading, directory)
 	names := make([]string, 0, len(entries))
-	infos := make(map[string]os.FileInfo, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
 		names = append(names, id)
-		// A stat that fails leaves this record read from its file.
-		if info, err := e.Info(); err == nil {
-			infos[id] = info
-		}
 	}
 	sort.Strings(names)
 	out := make([]*Record, 0, len(names))
 	var unread ErrUnreadable
-	listed := make(map[string]bool, len(names))
+	listed := make(map[string]recordStamp, len(names))
 	for _, id := range names {
-		listed[id] = true
-		if r := s.list.cached(id, infos[id], now); r != nil {
-			out = append(out, r)
-			continue
-		}
-		r, err := s.Load(id)
+		r, stamp, err := s.listRecord(id, order, cache, reading, now)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = fmt.Errorf("%w: %s", ErrNotFound, id)
+			}
 			unread.note(id, err)
 			continue
 		}
-		s.list.remember(id, infos[id], r, now)
+		listed[id] = stamp
 		out = append(out, r)
 	}
-	s.list.keep(listed)
+	s.list.keep(order, cache, names)
+	reading.list(names, listed, except)
 	return out, unread.orNil()
+}
+
+func (s *FileStore) listRecord(id string, order, cache uint64, reading changeRead, now time.Time) (*Record, recordStamp, error) {
+	path, err := s.recordPath(id)
+	if err != nil {
+		return nil, recordStamp{}, err
+	}
+	f, err := openRecord(path)
+	if err != nil {
+		return nil, recordStamp{}, err
+	}
+	defer f.Close()
+	fileStamp, info, stampErr := identity.FileStamp(f)
+	settled := stampErr == nil && !reading.unarmed && now.Sub(info.ModTime()) >= listSettle
+	if settled {
+		if record, stamp := s.list.cached(order, cache, id, fileStamp); record != nil && reading.cacheMatches(id, stamp) {
+			return record, stamp, nil
+		}
+	}
+	record, stamp, err := loadStoreRecord(f)
+	if err == nil && settled {
+		if after, _, err := identity.FileStamp(f); err == nil && after == fileStamp {
+			s.list.remember(order, cache, id, fileStamp, record, stamp)
+		}
+	}
+	return record, stamp, err
 }
 
 func (s *FileStore) Claimable(r *Record) bool {
@@ -270,6 +340,10 @@ func (s *FileStore) Orphans() ([]*Record, error) {
 	out := make([]*Record, 0, len(all))
 	for _, r := range all {
 		if s.Claimable(r) && r.Stranded() {
+			// Work waiting for its dependencies is nobody's yet [JOB-Y3].
+			if ready, _ := s.DependenciesEnded(r); !ready {
+				continue
+			}
 			out = append(out, r)
 		}
 	}
@@ -287,6 +361,28 @@ func (s *FileStore) SetIntent(id string, want Want, by string) (*Record, error) 
 	return s.change(id, func(r *Record) error {
 		if r.State.Terminal() {
 			return fmt.Errorf("%w: %s is %s", ErrTerminal, id, r.State)
+		}
+		r.Intent = &Intent{Want: want, By: by, At: At(s.now())}
+		r.UpdatedAt = At(s.now())
+		return nil
+	})
+}
+
+// ChangeIntent is SetIntent for a caller that decided against the intent it
+// read: it records want only while the record still wants from, an absent
+// intent reading run (JOB-I2), and otherwise refuses with ErrConflict and
+// writes nothing. An operator's pause or resume uses it, so an intent
+// recorded since the read, a cancel above all, is never overwritten.
+func (s *FileStore) ChangeIntent(id string, from, want Want, by string) (*Record, error) {
+	if !want.Valid() || !from.Valid() {
+		return nil, fmt.Errorf("%w: intent %q from %q", ErrInvalid, want, from)
+	}
+	return s.change(id, func(r *Record) error {
+		if r.State.Terminal() {
+			return fmt.Errorf("%w: %s is %s", ErrTerminal, id, r.State)
+		}
+		if r.Wants() != from {
+			return fmt.Errorf("%w: %s wants %s", ErrConflict, id, r.Wants())
 		}
 		r.Intent = &Intent{Want: want, By: by, At: At(s.now())}
 		r.UpdatedAt = At(s.now())
@@ -314,6 +410,16 @@ func (s *FileStore) ClaimFrom(seen *Record, owner string, ttl time.Duration) (*R
 	}
 	if seen == nil {
 		return nil, fmt.Errorf("%w: claim needs the record it is claiming", ErrInvalid)
+	}
+	// A dependency gates every claim. One that ended badly fails the job
+	// here, so no runner starts it [JOB-Y3].
+	if ready, broken := s.DependenciesEnded(seen); broken != "" {
+		if _, err := s.FailDependent(seen.ID, broken); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s failed: dependency %s did not complete", ErrTerminal, seen.ID, broken)
+	} else if !ready {
+		return nil, fmt.Errorf("%w: %s waits for its dependencies", ErrLeaseHeld, seen.ID)
 	}
 	return s.change(seen.ID, func(r *Record) error {
 		if r.Lease.Epoch != seen.Lease.Epoch {

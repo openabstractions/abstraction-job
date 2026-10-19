@@ -3,9 +3,12 @@ package job
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	cas "github.com/openabstractions/abstraction-cas/go"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
@@ -70,6 +73,62 @@ func TestWatchPushesAChange(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no change delivered for a newly submitted job")
+	}
+}
+
+func TestWatchFirstChannelSnapshotReadsCurrentStore(t *testing.T) {
+	for _, writer := range []string{"quiet", "pending", "silent-external"} {
+		t.Run(writer, func(t *testing.T) {
+			s := openStore(t)
+			var changes *StoreChanges
+			if writer == "silent-external" {
+				changes = jobChangesWithLostNativeDelivery(t, s)
+			} else {
+				changes = s.WatchChanges()
+			}
+			defer changes.Close()
+			var lists atomic.Int64
+			prior := listNow
+			listNow = func() time.Time { lists.Add(1); return prior() }
+			t.Cleanup(func() { listNow = prior })
+			// Hold the constructor snapshot. The first receiver must see
+			// any committed write, including one with no native notice.
+			w := &changeWatch{store: s, kind: "test", changes: changes,
+				ch: make(chan []*Record, 1), started: time.Now()}
+			initial, stamp := w.read(false)
+			w.sub = watch.Push(initial, stamp, 0)
+			defer w.sub.Close()
+			var id string
+			switch writer {
+			case "pending":
+				id = submitOne(t, s)
+			case "silent-external":
+				generation := changes.currentGeneration()
+				id = NewID()
+				record := Record{ID: id, Kind: "test", State: StatePending, Spec: []byte(`{}`)}
+				wire, err := record.Encode()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cas.Write(filepath.Join(s.Root(), "jobs", id+".json"), nil, wire); err != nil {
+					t.Fatal(err)
+				}
+				if changes.currentGeneration() != generation || announced(changes) {
+					t.Fatal("external fixture unexpectedly notified the Job watch")
+				}
+			}
+			select {
+			case records := <-w.Changes():
+				if id != "" && (len(records) != 1 || records[0].ID != id) || id == "" && len(records) != 0 {
+					t.Fatalf("first channel snapshot retained its old value: %v", records)
+				}
+			case <-t.Context().Done():
+				t.Fatal("the first channel snapshot did not arrive")
+			}
+			if got := lists.Load(); got != 2 {
+				t.Fatalf("constructor and first channel snapshot used %d List calls, want two", got)
+			}
+		})
 	}
 }
 

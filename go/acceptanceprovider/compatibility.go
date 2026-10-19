@@ -62,15 +62,23 @@ const (
 	StorageFeatureAttempts = "abstraction.job/journal-attempts@1"
 	// StorageFeatureResultLost marks journals that record a lost result [JOB-A10].
 	StorageFeatureResultLost = "abstraction.job/journal-result-lost@1"
+	// StorageFeatureResultLinked marks journals that record a result given
+	// another name by LinkResult [JOB-A17].
+	StorageFeatureResultLinked = "abstraction.job/journal-result-linked@1"
 	// StorageFeatureLabels marks journals that store a display label [JOB-A12].
 	StorageFeatureLabels = "abstraction.job/journal-labels@1"
+	// StorageFeatureExtensions marks journals that store submission
+	// extensions [JOB-A20].
+	StorageFeatureExtensions = "abstraction.job/journal-extensions@1"
 	// StorageFeatureSubjects marks journals retaining receiver-bound subjects.
 	StorageFeatureSubjects = "abstraction.job/journal-subjects@1"
+	// An older strict reader cannot decode the offer member's private marker.
+	storageFeatureOfferMembers = "abstraction.job/journal-offer-members@1"
 )
 
 // SupportedStorageFeatures is the feature roster this provider reads.
 func SupportedStorageFeatures() []string {
-	return []string{StorageFeatureAttempts, StorageFeatureResultLost, StorageFeatureLabels, StorageFeatureSubjects, StorageFeatureCanonicalSubjects}
+	return []string{StorageFeatureAttempts, StorageFeatureResultLost, StorageFeatureResultLinked, StorageFeatureLabels, StorageFeatureSubjects, StorageFeatureCanonicalSubjects, StorageFeatureSets, StorageFeatureSetLabels, StorageFeatureExtensions, storageFeatureOfferMembers}
 }
 
 func validateConfiguration(data []byte, owner string, version int, profile string, managed bool) (configuration, error) {

@@ -103,6 +103,7 @@ func (b *bound) rerunRefused(path string, j *journal, s api.Submission) (*journa
 			current.WorkSpec, current.WorkRequires = work, slices.Clone(requires)
 		}
 		current.ResultLost = false
+		current.ResultLinked = false
 		return json.Marshal(current)
 	})
 	if err != nil {

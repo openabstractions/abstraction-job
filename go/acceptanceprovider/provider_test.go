@@ -281,8 +281,21 @@ func TestSymlinkEvidence(t *testing.T) {
 	if v.Outcome.String() != "unknown" {
 		t.Fatal(v)
 	}
-	if _, err := Open(root, "logical-owner"); err == nil {
-		t.Fatal("symlink recovery opened")
+	// The start never follows the link: it stays in place, the provider
+	// starts without it, and its key still answers unknown.
+	captureLog(t)
+	p, err := Open(root, "logical-owner")
+	if err != nil {
+		t.Fatalf("one linked journal stopped the start: %v", err)
+	}
+	if info, err := os.Lstat(p.requestPath("alice", s.Identity)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("linked journal moved: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != `{}` {
+		t.Fatalf("link target changed: %q %v", got, err)
+	}
+	if v, _ := p.Bind("alice").Reconcile(s.Identity); v.Outcome.String() != "unknown" {
+		t.Fatal(v)
 	}
 }
 
@@ -354,28 +367,25 @@ func TestCorruptEvidenceAndMissingPublishedJobNeverCreateReplacement(t *testing.
 			if v.Outcome.String() != "unknown" {
 				t.Fatal(v)
 			}
+			captureLog(t)
 			reopened, err := Open(root, "logical-owner")
-			if which == "job" {
-				if err == nil {
-					t.Fatal("corrupt recovery opened")
-				}
-				if jobs(t, root) != 0 {
-					t.Fatal("missing published job recreated")
-				}
-				return
-			}
-			// An undecodable journal moves aside and the provider starts
-			// without honouring it or creating a replacement job.
+			// An undecodable journal, or a published one whose job is gone,
+			// moves aside and the provider starts without honouring it or
+			// creating a replacement job.
 			if err != nil {
-				t.Fatalf("one undecodable journal stopped the start: %v", err)
+				t.Fatalf("one bad journal stopped the start: %v", err)
 			}
 			if _, statErr := os.Lstat(p.requestPath("alice", s.Identity)); !os.IsNotExist(statErr) {
-				t.Fatalf("undecodable journal stayed in place: %v", statErr)
+				t.Fatalf("bad journal stayed in place: %v", statErr)
 			}
 			if v, _ := reopened.Bind("alice").Reconcile(s.Identity); v.Receipt != nil {
 				t.Fatalf("quarantined journal honoured: %+v", v)
 			}
-			if jobs(t, root) != 1 {
+			want := 1
+			if which == "job" {
+				want = 0
+			}
+			if jobs(t, root) != want {
 				t.Fatal("replacement job created")
 			}
 		})

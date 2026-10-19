@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +45,158 @@ func (e legacyExecutor) PrepareWithGuarantees(id, kind string, spec []byte, requ
 }
 func (e legacyExecutor) PrepareLegacy(id, kind string, spec []byte, required []string) ([]byte, []string, error) {
 	return e.PrepareWithGuarantees(id, kind, spec, required)
+}
+
+type migrationLookupExecutor struct {
+	legacyExecutor
+	check                       func(MigrationLookup)
+	knownMigrated               string
+	unexpectedLegacyPreparation atomic.Bool
+}
+
+func (e *migrationLookupExecutor) PrepareLegacy(id, kind string, spec []byte, required []string) ([]byte, []string, error) {
+	if id != e.knownMigrated {
+		e.unexpectedLegacyPreparation.Store(true)
+	}
+	return e.legacyExecutor.PrepareLegacy(id, kind, spec, required)
+}
+
+func (*migrationLookupExecutor) Serve(context.Context, job.Store) error {
+	return errors.New("migration executor fell back to plain Serve")
+}
+
+func (*migrationLookupExecutor) ServeWithSubjectLookup(context.Context, job.Store, SubjectLookup) error {
+	return errors.New("migration executor fell back to the subject-only route")
+}
+
+func (e *migrationLookupExecutor) ServeWithMigrationLookup(_ context.Context, _ job.Store, _ SubjectLookup, lookup MigrationLookup) error {
+	e.check(lookup)
+	return nil
+}
+
+func migrateLookupRecord(t *testing.T, root string) (LegacyAssignment, api.RequestIdentity) {
+	t.Helper()
+	legacy, err := job.NewFileStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := legacy.Submit(job.Record{ID: "legacy-failed", Kind: "legacy-download", State: job.StateFailed,
+		Spec: json.RawMessage(`{"source":"legacy://opaque"}`), Requires: []string{"survives_process_exit"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := legacyAssignment(t, root, id)
+	converted, err := MigrateLegacy(root, legacyExecutor{}, LegacyMapping{Assignments: []LegacyAssignment{a}})
+	if err != nil || len(converted.Converted) != 1 {
+		t.Fatal(converted, err)
+	}
+	return a, converted.Converted[0].Receipt.Identity
+}
+
+func TestMigrationLookupRefusesChangedAndMissingJournals(t *testing.T) {
+	root := t.TempDir()
+	a, identity := migrateLookupRecord(t, root)
+	e := &migrationLookupExecutor{}
+	p, err := OpenManaged(root, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseInventory()
+	path := p.requestPath(a.CallerScope, identity)
+	e.check = func(lookup MigrationLookup) {
+		if got, err := lookup(a.OperationID); err != nil || !got {
+			t.Fatalf("original migrated journal: %v %v", got, err)
+		}
+		rewriteJournal(t, path, func(doc map[string]any) { delete(doc, "Origin") })
+		if _, err := lookup(a.OperationID); err == nil {
+			t.Fatal("lookup accepted changed origin")
+		}
+		if got, err := p.Bind(a.CallerScope).Reconcile(identity); err != nil || got.Outcome != api.AcceptanceOutcomeUnknown {
+			t.Fatalf("reconciliation refreshed changed origin: %v %v", got, err)
+		}
+		if _, err := lookup(a.OperationID); err == nil {
+			t.Fatal("reconciliation changed the checked origin")
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lookup(a.OperationID); err == nil {
+			t.Fatal("lookup accepted missing journal")
+		}
+		if _, err := lookup("unknown-operation"); err == nil {
+			t.Fatal("lookup accepted missing association")
+		}
+		if record, err := p.store.Load(a.OperationID); err != nil || record.State != job.StateFailed {
+			t.Fatal("lookup altered the legacy record", record, err)
+		}
+	}
+	if err := p.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrationLookupKeepsCallerSpecSeparate(t *testing.T) {
+	root := t.TempDir()
+	a, identity := migrateLookupRecord(t, root)
+	e := &migrationLookupExecutor{knownMigrated: a.OperationID}
+	p, err := OpenManaged(root, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseInventory()
+	s := api.Submission{Identity: api.RequestIdentity{Key: "same-spec-new-work", HistoryEpoch: identity.HistoryEpoch},
+		Kind: a.Kind, Spec: a.Spec, RequiredGuarantees: a.RequiredGuarantees}
+	accepted, err := p.Bind(a.CallerScope).Submit(s)
+	if err != nil || accepted.Outcome != api.AcceptanceOutcomeAccepted || accepted.Receipt == nil {
+		t.Fatal(accepted, err)
+	}
+	e.check = func(lookup MigrationLookup) {
+		if got, err := lookup(accepted.Receipt.OperationID); err != nil || got {
+			t.Fatalf("new request with the legacy specification: %v %v", got, err)
+		}
+	}
+	if err := p.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if e.unexpectedLegacyPreparation.Load() {
+		t.Fatal("new request reached legacy preparation")
+	}
+}
+
+func TestMigrationLookupSurvivesRestartWithExistingJournals(t *testing.T) {
+	root := t.TempDir()
+	a, identity := migrateLookupRecord(t, root)
+	p, err := OpenManaged(root, legacyExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.Submission{Identity: api.RequestIdentity{Key: "ordinary", HistoryEpoch: identity.HistoryEpoch},
+		Kind: a.Kind, Spec: a.Spec, RequiredGuarantees: a.RequiredGuarantees}
+	accepted, err := p.Bind(a.CallerScope).Submit(s)
+	p.CloseInventory()
+	if err != nil || accepted.Outcome != api.AcceptanceOutcomeAccepted || accepted.Receipt == nil {
+		t.Fatal(accepted, err)
+	}
+	before := storageTree(t, root)
+	e := &migrationLookupExecutor{check: func(lookup MigrationLookup) {
+		if got, err := lookup(a.OperationID); err != nil || !got {
+			t.Fatalf("migrated after reopen: %v %v", got, err)
+		}
+		if got, err := lookup(accepted.Receipt.OperationID); err != nil || got {
+			t.Fatalf("origin-less after reopen: %v %v", got, err)
+		}
+	}}
+	p, err = OpenManaged(root, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseInventory()
+	if err := p.Execute(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if after := storageTree(t, root); !reflect.DeepEqual(before, after) {
+		t.Fatal("restart or lookup rewrote existing records")
+	}
 }
 
 // withoutLegacyPreparation keeps the profile but cannot reproduce migrated work.

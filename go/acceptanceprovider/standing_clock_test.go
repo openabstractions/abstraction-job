@@ -65,3 +65,63 @@ func TestExecuteWaitsForItsClocksRecheckPass(t *testing.T) {
 		t.Fatalf("the store was written after Execute returned: %+v then %+v", before, after)
 	}
 }
+
+// standingQuietSpan is how long the test watches a sleeping standing clock:
+// twenty of the test's 10 ms intervals, so a clock that kept running would
+// pass many times inside it.
+const standingQuietSpan = 200 * time.Millisecond
+
+// Once every operation it knows has ended, the standing clock sleeps: no
+// decision and no store read until another operation is accepted, which the
+// clock then decides.
+func TestStandingClockSleepsWhenEveryOperationEnded(t *testing.T) {
+	p, err := OpenWithExecutor(t.TempDir(), "logical-owner", idleExecutor{testExecutor{profile: "idle-v1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decisions sync.Map
+	p.SetStanding(func(_ context.Context, _ AuthenticatedSubject, operation string) (string, error) {
+		n, _ := decisions.LoadOrStore(operation, new(int))
+		*n.(*int)++
+		return "rights:denied", nil
+	})
+	p.standing.interval = 10 * time.Millisecond
+	count := func() int {
+		total := 0
+		decisions.Range(func(_, n any) bool { total += *n.(*int); return true })
+		return total
+	}
+	binding := localBinding(t)
+	ended := func(id string) {
+		t.Helper()
+		// The test binary's deadline bounds this wait.
+		for {
+			if record, err := p.store.Load(id); err == nil && record.State.Terminal() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	first := accept(t, p.BindBinding(binding), submission(p, "first"))
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		//unchecked: the idle executor returns nil when its context ends
+		_ = p.Execute(ctx)
+	}()
+	defer func() { cancel(); <-returned }()
+	ended(first.OperationID)
+	// One more pass sees the end; then the clock sleeps.
+	time.Sleep(50 * time.Millisecond)
+	before, passes := count(), p.standing.passes.Load()
+	time.Sleep(standingQuietSpan)
+	if after := count(); after != before {
+		t.Fatalf("the clock decided %d more times with every operation ended", after-before)
+	}
+	if more := p.standing.passes.Load() - passes; more != 0 {
+		t.Fatalf("the clock ran %d more passes with every operation ended", more)
+	}
+	second := accept(t, p.BindBinding(binding), submission(p, "second"))
+	ended(second.OperationID)
+}

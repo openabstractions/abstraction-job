@@ -13,14 +13,6 @@ declares that window after completion; zero declares no retention (JOB-A11).
 service keeps the job, its progress and its result, and a lost reply is
 reconciled into the same job.
 
-Long work, such as a large download, an import or a conversion, normally
-lives in the memory of the program that started it. Closing that program, a
-crash or a reboot destroys the fact that the work was ever wanted. A job puts
-that fact somewhere the process does not own: what is wanted, how far it got,
-and what a successor needs to carry on. Sleeping, crashing and restarting all
-become the owner going away, and the record is still there when somebody
-looks.
-
 ## Who runs a job
 
 A job's kind names the provider that runs it. The runtime runs two kinds
@@ -74,7 +66,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	jobs, err := facade.Discover().ResolveJobs(ctx, facade.Requirements{})
+	jobs, err := facade.Discover().ResolveJobAcceptance(ctx, facade.Requirements{})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -125,7 +117,7 @@ func main() {
 }
 ```
 
-`ResolveJobs` binds a `JobsClient` to the service. `GetHistoryWindow` reads
+`ResolveJobAcceptance` binds a `JobsClient` to the service. `GetHistoryWindow` reads
 the owner's current acceptance epoch, which every idempotency key carries.
 `Submit` returns the receipt inside `accepted`. `ObserveWork` reads state
 without changing it. `Reconcile` is what a restarted process calls with the
@@ -144,11 +136,9 @@ idempotency key and binding for recovery; cancelling a wait leaves the
 accepted job alone.
 
 For safe retry after a lost reply, the application keeps the original
-idempotency key, service binding and receipt. The receipt is the service's
-evidence that a submission was accepted, naming the job and the logical owner
-it was accepted for, and the subject the service files it under; holding one
-grants no authority by itself. The application then observes or reconciles
-that same job and submits no duplicate.
+idempotency key, service binding and receipt, then observes or reconciles that
+same job and submits no duplicate. A receipt names the job, its logical owner
+and the subject the service files it under; it grants no authority by itself.
 
 The subject in that receipt is the authenticated account and the calling
 executable's absolute path, as the operating system reports it: the same rule
@@ -156,8 +146,7 @@ for every language's client. Rebuilding or moving that executable changes its
 subject, and receipts filed under the old subject stay behind it, unreachable
 from the new one.
 
-The [acceptance rules](CONTRACT.md) define retries, failures and recovery. The
-contract declares each rule; this page names them without restating them:
+The [acceptance rules](CONTRACT.md) define retries, failures and recovery:
 
 - **Retry** by submitting the next numbered attempt (the idempotency key's
   `Attempt` field, counting from zero) of the same key (contract rule
@@ -173,7 +162,8 @@ contract declares each rule; this page names them without restating them:
 - **`result_lost`** is the permanent cause recorded when a completed job's
   result bytes are gone (JOB-A10). It makes the next attempt eligible.
 - **Restore** a saved binding after a restart with Go `Machine.RestoreJobs`,
-  Python `Jobs.restore_installed` or `Jobs.restore`. Restoration authenticates the
+  Python `restore_jobs(machine, endpoint, owner, *, required_guarantees)` or
+  `Jobs.restore`. Restoration authenticates the
   saved endpoint and refuses a different logical owner.
 
 ```go
@@ -231,10 +221,7 @@ Whether to adopt this at all, what it costs and what is not proven:
 
 The deprecated [`Store`](https://openabstractions.github.io/reference.html#concept-job.store) interface below (`Claim`, which acquires a lease,
 `Update`, `Release` and the lease each of those holds) is what a provider
-implementer writes against; an application calls the service above. These
-are explicitly selected native provider APIs with separate lifecycle
-guarantees. Their historical conformance describes that provider, and it
-qualifies neither current service packages nor every platform.
+implementer writes against; an application calls the service above.
 
 [`NewFileStore`](https://openabstractions.github.io/reference.html#concept-job.file-store) is the shipped implementation of the deprecated `Store`. One
 worker acquires a job, records how far it got, and goes away; a second worker
@@ -274,9 +261,8 @@ func main() {
 ```
 
 It prints `worker-b took over at 1048576 bytes`, then the checkpoint. Nothing runs
-in the background: no daemon, no database, one directory of files. `worker-b` is a
-second acquisition in the same program here; it can equally be another
-process, another language, or this machine after a reboot.
+in the background: one directory of files. `worker-b` can equally be another
+process or this machine after a reboot.
 
 A lease and a receipt are two different things. A lease is time-bounded,
 exclusive ownership a worker holds over one record, released or renewed by the
@@ -310,39 +296,8 @@ somebody wants to happen — written by anyone, honoured by the owner.
 
 **`spec` and `checkpoint` are opaque here** and `kind` says who may read them: a
 download's artifact, sources and destination live in a download's spec, and this
-module parses neither. The ancestor is [AIP-151](https://google.aip.dev/151)'s
-`longrunning.Operation.metadata`, not Kubernetes' `spec`. `job.thrift` states the
-record in a notation that is nobody's language, and every normative rule is on
-[CONTRACT.md](CONTRACT.md), tagged, with each conformance scenario citing the tag
-it tests.
-
-## Status
-
-One module of [Open Abstractions](https://github.com/openabstractions/abstractions),
-the parent project, which holds the scope rules, the method, the measured results
-and the conformance suite that judges implementations of this contract.
-
-Experimental. Every OA package carries the release's one version from
-0.8.0, and no release carries an API stability promise.
-
-- **Deprecated job store.** The job store is deprecated and kept: no release
-  removing it is named. The Go file store is the runtime job provider's
-  persistence, and the provider example above runs as shown. The Python and
-  C++ file stores were removed on 2026-09-15; the parent project's
-  `docs/REMOVED.md` records them. No version number is typed on this page:
-  [the tag list](https://github.com/openabstractions/abstraction-job/tags)
-  answers "which release".
-
-- **A reader that meets a record feature it does not understand refuses the whole
-  record** when that feature is marked critical, and carries on when it is not.
-  Older binaries are safe against additions — and a field name, once shipped,
-  cannot change without stopping every reader already deployed.
-- **The store is one directory** and concurrency is the filesystem's, measured on
-  the host filesystem. Over a share it is slower than it looks: the Windows SMB
-  redirector has served a record 154 s stale
-  ([`SMB1.txt`](https://github.com/openabstractions/abstractions/blob/main/docs/results/SMB1.txt)).
-- **Platforms.** Every published transcript was produced on Windows or Linux;
-  macOS is `UNPROVEN` in all of them.
+module parses neither. `job.thrift` states the record, and
+[CONTRACT.md](CONTRACT.md) holds every normative rule and the file layout.
 
 ## Requirements
 
@@ -358,7 +313,7 @@ standard library only. `cpp/CMakeLists.txt` installs the header-only
 
 and then, in yours:
 
-    find_package(abstraction_job_acceptance 0.8 CONFIG REQUIRED)
+    find_package(abstraction_job_acceptance 0.9 CONFIG REQUIRED)
     target_link_libraries(your_target PRIVATE abstraction::job_acceptance)
 
 ## Licence
@@ -376,17 +331,8 @@ addition.
 
 Generated Go, C++ and Python service vocabulary and codecs live under
 `go/abstraction/job/acceptance`, `cpp/abstraction/job/acceptance` and
-`py/abstraction/job/acceptance`. The Go decision helper validates trusted owner
-evidence without owning storage or initiating work. The generated
+`py/abstraction/job/acceptance`. The generated
 [API reference](abstraction.job.acceptance.schema.html) describes the wire API.
-
-Run the focused checks from the repository's `go` directory with
-`go test ./abstraction/job/acceptance`, and from `python` with
-`py -m unittest test_acceptance`. These exercise the semantic corpus and generated
-protocol/codec behavior, not installed provider persistence. A standalone C++
-codec driver is `cpp/test/test_acceptance_codec.cpp` (C++17, standard library only).
-Set `OA_ACCEPTANCE_CPP` to its compiled executable when running the Python test
-to check the same corpus and unknown-enum refusal against C++ as well.
 
 ### Service-owned admission provider
 
@@ -406,9 +352,7 @@ service ownership. The minimum history retention is 24 hours; this implementatio
 retains history and negative seals indefinitely, with no epoch rotation or cleanup.
 Published job records must not be removed independently of the admission journal.
 
-Run `go test ./acceptanceprovider` from `go` for focused persistence and protocol
-tests, including abrupt test-process exits at the recovery boundaries. Input
-limits are exported constants; total retained history currently has no quota.
+Input limits are exported constants; total retained history has no quota.
 
 For runtime composition, `acceptanceprovider.HandleConnection` handles one existing
 `listen.Conn` through the shared Program identity boundary and generated service
@@ -429,8 +373,7 @@ help, the mapping file format and exit codes.
 
 Every record must be terminal, mapped and unchanged since inspection, or nothing
 is written. The command refuses while a runtime job service runs on that root.
-An active deprecated record is refused, and no shipped provider finishes it:
-`jobd` was removed in 0.1.8 (`docs/REMOVED.md` entries 6 and 8).
+An active deprecated record is refused; no shipped provider finishes it.
 `abandon` withdraws an interrupted apply.
 
 <!-- BEGIN GENERATED PERMISSION DEFINITIONS -->
@@ -443,8 +386,29 @@ This reference records compiled receiving support; RIGHTS.json names the compila
 
 | Action | Resource profile | Owning operations | First-use targets | Compiled receiver |
 |---|---|---|---|---|
-| `abstraction.job/acceptance.cancel` | `abstraction.rights/legacy-exact-string@1` | `abstraction.job/operator@1#CancelOperation` | `none` | served in compiled context |
+| `abstraction.job/acceptance.cancel` | `abstraction.rights/legacy-exact-string@1` | `abstraction.job/operator@1#CancelOperation`, `abstraction.job/operator@1#PauseOperation`, `abstraction.job/operator@1#ResumeOperation` | `none` | served in compiled context |
 | `abstraction.job/acceptance.submit` | `abstraction.rights/legacy-exact-string@1` | `abstraction.job/acceptance@1#Submit` | Legacy `exact` | served in compiled context |
-| `abstraction.job/inventory.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.job/operator@1#ListAccountWork` | `none` | served in compiled context |
+| `abstraction.job/inventory.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.job/operator@1#ListAccountWork`, `abstraction.job/operator@1#ListAccountUnits`, `abstraction.job/operator@1#ReadAccountUnit`, `abstraction.job/operator@1#ObserveAccountInventory` | `none` | served in compiled context |
 
 <!-- END GENERATED PERMISSION DEFINITIONS -->
+
+## Status
+
+One module of [Open Abstractions](https://github.com/openabstractions/abstractions),
+the parent project, which holds the scope rules, the method, the measured results
+and the conformance suite that judges implementations of this contract.
+
+Experimental. Every OA package carries the release's one version from
+0.8.0, and no release carries an API stability promise.
+
+- **Deprecated job store.** The job store is deprecated and kept: no release
+  removing it is named. The Go file store is the runtime job provider's
+  persistence. It has no Python or C++ implementation.
+- **A reader that meets a record feature it does not understand refuses the whole
+  record** when that feature is marked critical, and carries on when it is not.
+- **The store is one directory** and concurrency is the filesystem's, measured on
+  the host filesystem. Over a share it is slower than it looks: the Windows SMB
+  redirector has served a record 154 s stale
+  ([`SMB1.txt`](https://github.com/openabstractions/abstractions/blob/main/docs/results/SMB1.txt)).
+- **Platforms.** Every published transcript was produced on Windows or Linux;
+  macOS is `UNPROVEN` in all of them.

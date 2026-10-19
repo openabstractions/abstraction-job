@@ -139,6 +139,10 @@ var known = map[string]bool{
 	// opaque: a record that wrongly marks it critical is still one this
 	// implementation can act on.
 	FeatureRanges: true,
+	// The relations between jobs, read from extensions (tree.go).
+	FeatureParent: true,
+	FeatureAfter:  true,
+	FeatureGroup:  true,
 }
 
 // legacySchemas maps the integer this format used to carry onto the features that
@@ -720,7 +724,7 @@ func decodeInput(b []byte, proposal bool) (*Record, error) {
 			}
 			r, err = fromInput(v)
 		} else {
-			v, e := rec.Decode(b)
+			v, e := generatedDecode(b)
 			if e != nil {
 				r, err = decodeHistoricalTerminal(b, e)
 			} else {
@@ -883,7 +887,7 @@ func marshalRecord(r *Record) ([]byte, error) {
 	b := rec.Encode(v)
 	// Generated writers encode typed values; their shared reader supplies the
 	// grammar/width check for caller-created native values before bytes leave.
-	if _, err := rec.Decode(b); err != nil {
+	if _, err := generatedDecode(b); err != nil {
 		return nil, codecError(err)
 	}
 	return b, nil
@@ -978,6 +982,9 @@ func (r *Record) Validate() error {
 		if err := refuseDuplicateNames(raw); err != nil {
 			return fmt.Errorf("%w (extension %q)", err, name)
 		}
+	}
+	if err := r.validateTree(); err != nil {
+		return err
 	}
 	if st := r.Progress.Step; st != nil {
 		// A step with no name tells a person nothing, which is the only thing a

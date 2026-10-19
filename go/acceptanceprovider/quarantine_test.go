@@ -254,7 +254,7 @@ func TestJournalReadableAgainIsIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := p.loadStartJournal(path, []byte(`{`))
+	j, err := p.loadStartJournal(path, []byte(`{`), nil)
 	if err != nil || j == nil || j.Receipt == nil || j.Receipt.OperationID != id {
 		t.Fatalf("readable journal not indexed: %+v %v", j, err)
 	}

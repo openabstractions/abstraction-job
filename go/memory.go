@@ -36,10 +36,34 @@ type MemoryStore struct {
 	mu      sync.Mutex
 	records map[string]*Record
 	now     func() time.Time
+	watches map[*StoreChanges]struct{}
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{records: map[string]*Record{}, now: time.Now}
+}
+
+// WatchChanges observes this resident store's writes without a timer.
+func (m *MemoryStore) WatchChanges() *StoreChanges {
+	c := &StoreChanges{changes: make(chan struct{}, 1), store: m}
+	c.detach = func() {
+		m.mu.Lock()
+		delete(m.watches, c)
+		m.mu.Unlock()
+	}
+	m.mu.Lock()
+	if m.watches == nil {
+		m.watches = map[*StoreChanges]struct{}{}
+	}
+	m.watches[c] = struct{}{}
+	m.mu.Unlock()
+	return c
+}
+
+func (m *MemoryStore) announceLocked() {
+	for c := range m.watches {
+		c.signal()
+	}
 }
 
 // copyOf hands out a copy rather than the stored pointer.
@@ -131,6 +155,7 @@ func (m *MemoryStore) Submit(r Record) (string, error) {
 		return "", err
 	}
 	m.records[r.ID] = copyOf(&r)
+	m.announceLocked()
 	return r.ID, nil
 }
 
@@ -203,6 +228,7 @@ func (m *MemoryStore) Claim(id, owner string, ttl time.Duration) (*Record, error
 	}
 	r.UpdatedAt = At(now)
 	r.describe()
+	m.announceLocked()
 	return copyOf(r), nil
 }
 
@@ -220,6 +246,7 @@ func (m *MemoryStore) Renew(id string, epoch int64, ttl time.Duration) (*Record,
 		return nil, fmt.Errorf("%w: re-claim instead", ErrLeaseExpiry)
 	}
 	r.Lease.ExpiresAt = renewedUntil(r.Lease, m.now().Add(ttl))
+	m.announceLocked()
 	return copyOf(r), nil
 }
 
@@ -237,6 +264,7 @@ func (m *MemoryStore) Recall(id string, epoch int64, reason, by string, grace ti
 		return nil, err
 	}
 	r.describe()
+	m.announceLocked()
 	return copyOf(r), nil
 }
 
@@ -282,6 +310,7 @@ func (m *MemoryStore) Update(id string, epoch int64, mutate func(*Record) error)
 		return nil, err
 	}
 	m.records[id] = working
+	m.announceLocked()
 	return copyOf(working), nil
 }
 
@@ -302,6 +331,7 @@ func (m *MemoryStore) SetIntent(id string, want Want, by string) (*Record, error
 	r.Intent = &Intent{Want: want, By: by, At: At(now)}
 	r.UpdatedAt = At(now)
 	r.describe()
+	m.announceLocked()
 	return copyOf(r), nil
 }
 

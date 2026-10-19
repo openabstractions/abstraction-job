@@ -60,7 +60,10 @@ func (b Binding) valid() error {
 		if b.Evidence != "" {
 			return errors.New("acceptance: local binding has remote evidence")
 		}
-		if s.Executable == "" || !filepath.IsAbs(s.Executable) || filepath.Clean(s.Executable) != s.Executable {
+		// A boxed caller's observation is its box, the same as its program
+		// (identity ID-O1); every other caller's is its clean image path.
+		if boxed := identity.ValidOneBoxSubject(s.Executable) || identity.ValidOneBoxSubject(s.Program); boxed && s.Executable != s.Program ||
+			!boxed && (s.Executable == "" || !filepath.IsAbs(s.Executable) || filepath.Clean(s.Executable) != s.Executable) {
 			return errors.New("acceptance: invalid local executable")
 		}
 		scope, err := LocalSubjectScope(s.AccountKind, s.Account, s.Executable)
@@ -91,7 +94,12 @@ func (b Binding) valid() error {
 }
 
 // LocalSubjectScope names one observed account and executable across restarts.
+// The executable of a caller inside an OA box is its box subject
+// (identity.ScopeProgram), whose scope no image path shares.
 func LocalSubjectScope(kind, account, executable string) (string, error) {
+	if (kind == "windows" || kind == "posix") && account != "" && identity.ValidOneBoxSubject(executable) {
+		return subjectScope(kind, account, executable)
+	}
 	if (kind != "windows" && kind != "posix") || account == "" || executable == "" || !filepath.IsAbs(executable) {
 		return "", errors.New("acceptance: proven account and absolute executable required")
 	}

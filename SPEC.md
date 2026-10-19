@@ -370,7 +370,9 @@ defined, never in a list [DL-E3]. — `failure-endings`.
 
 **[JOB-B2] 8.2** The attempt count is the lease epoch: it rises on every acquisition,
 exists in Go, and needs no field. The download kind reads
-`updated_at + min(15 s · 2^(epoch−1), 15 min)` for a record that carries an
+`updated_at` plus a wait drawn uniformly between 5 s and
+`min(15 s · 2^(epoch−1), 15 min)`, seeded by the record's id and epoch
+(`abstraction-download` DL-R49), for a record that carries an
 error, and adopts a record without one at once — a killed owner wrote nothing.
 Go (`RetryAfter`). The constants
 are the kind's tuning. Tagged nowhere, cited by no scenario. § 11.15.

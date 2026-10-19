@@ -20,7 +20,7 @@
 <p>Handler error codes, declared by <code>acceptance_error_codes</code>: <code>forbidden</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
-<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>Obtain the logical owner and history epoch before first submission; creates no work.</p>
 <h3><code>GetHistoryWindow</code></h3><p><code>request-response</code> <code>HistoryWindow</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 </ul>
@@ -36,12 +36,20 @@
 <h3><code>CancelWork</code></h3><p><code>request-response</code> <code>CancellationResult</code> · idempotent</p><ul>
 <li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
 </ul>
+<p>Admit every member or none (JOB-Y2). Each member is decided as Submit of its own kind and keeps its own request identity, receipt and observation. A replay of the same set returns the original receipts. An earlier acceptance@1 provider answers unknown_method.</p>
+<h3><code>SubmitSet</code></h3><p><code>request-response</code> <code>SetAcceptance</code> · idempotent</p><ul>
+<li>Argument 1: <code>JobSet</code> <code>job_set</code> (required, including zero/false/empty)</li>
+</ul>
+<p>Submit with the record extensions the kind declares (JOB-A20). Identity, equality, journal and receipt are Submit&#39;s: a Submit and a SubmitWithExtensions of one identity are one request. An earlier acceptance@1 provider answers unknown_method.</p>
+<h3><code>SubmitWithExtensions</code></h3><p><code>request-response</code> <code>AcceptanceResult</code> · idempotency key request.submission.identity.key</p><ul>
+<li>Argument 1: <code>SubmissionWithExtensions</code> <code>request</code> (required, including zero/false/empty)</li>
+</ul>
 <h2 id="service-OperationControl">Service <code>OperationControl</code> <span class="tag">[DEF-S1]</span></h2>
 <p>Observation and result access use the same authenticated caller scope and request identity as RecoverableAcceptance despite their separate service wire identity. Existing acceptance methods and wire contract remain unchanged.</p>
 <p>Wire identity: <code>abstraction.job/operations@1</code></p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
-<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>Observe in the original authenticated acceptance scope. Absent identities remain unsealed; may recover an already accepted journal.</p>
 <h3><code>ObserveWork</code></h3><p><code>request-response</code> <code>ObservationResult</code></p><ul>
 <li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
@@ -63,23 +71,43 @@
 <li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>string</code> <code>destination</code> (required, including zero/false/empty)</li>
 </ul>
+<p>List the direct children of the caller&#39;s own operation, at most 64 per page, ordered by operation id. Empty cursor starts; next is empty on the last page. Children of another scope are never listed (JOB-Y6). An earlier operations@1 provider answers unknown_method.</p>
+<h3><code>Children</code></h3><p><code>request-response</code> <code>InventoryPage</code> · readonly</p><ul>
+<li>Argument 1: <code>RequestIdentity</code> <code>parent</code> (required, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>cursor</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Observe the caller&#39;s own operation with its descendants and their rolled-up progress (JOB-Y7). An earlier operations@1 provider answers unknown_method.</p>
+<h3><code>Tree</code></h3><p><code>request-response</code> <code>WorkTree</code> · readonly</p><ul>
+<li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
+</ul>
+<p>FollowWork&#39;s form for the job&#39;s own state (JOB-N3): wait at most 30000ms for a change of the operation&#39;s state, lease owner or error. Progress alone and changes of descendants are no change. Recheck receiving authority after every read and wake. Provider restart gives gap; a foreign scope or identity cursor is forbidden. Cancellation ends only this read. An earlier operations@1 provider&#39;s unknown_method reads unsupported.</p>
+<h3><code>FollowJob</code></h3><p><code>request-response</code> <code>WorkObservation</code> · readonly</p><ul>
+<li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>after</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 3: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
 <h2 id="service-JobInventory">Service <code>JobInventory</code> <span class="tag">[DEF-S1]</span></h2>
 <p>Bounded own-scope inventory on the acceptance provider endpoint. Authorization is independent of cursor text and uses the existing native caller scope. Listing does not authorize cross-scope Observe/Cancel or expose private provider paths.</p>
 <p>Wire identity: <code>abstraction.job/inventory@1</code></p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
-<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>List only the authenticated acceptance scope. Empty cursor starts a bounded enumeration; limit is 1..64 snapshots. Opaque cursors are bound to this provider instance and caller. Sessions expire after 30 seconds idle and restart yields gap; at most 32 sessions exist. Each call scans at most 256 directory entries and 16MiB provider bytes, with a 512KiB compact-JSON snapshot accounting budget (frame encoding overhead is additional). Empty scan pages still advance. Repeating the latest input cursor with the same limit replays its page; older cursors return gap. A lost initial empty-cursor reply can be restarted explicitly; no global scan or cross-caller authority is implied. Partial reads may return unavailable rather than falsely complete. No subscription or retention protocol is supplied.</p>
 <h3><code>ListWork</code></h3><p><code>request-response</code> <code>InventoryPage</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 <li>Argument 1: <code>string</code> <code>cursor</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>limit</code> (required, including zero/false/empty)</li>
+</ul>
+<p>Wait at most 30000ms for a change ListWork would answer differently for the authenticated acceptance scope, through the job store&#39;s change events and watch.Gate (JOB-N4). Authorization is ListWork&#39;s, rechecked after every read and wake. Provider restart or a foreign scope cursor gives gap. Cancellation ends only this read. An earlier inventory@1 provider answers unknown_method.</p>
+<h3><code>ObserveInventory</code></h3><p><code>request-response</code> <code>InventoryObservation</code> · readonly</p><ul>
+<li>Argument 1: <code>string</code> <code>after</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
 <h2 id="service-JobOperator">Service <code>JobOperator</code> <span class="tag">[DEF-S1]</span></h2>
 <p>Account-wide inventory and cross-scope cancellation on the acceptance provider endpoint, for the person acting through an operator program. A provider serves it only with a configured rights decision per call; without one every call is forbidden. A caller&#39;s own work stays on RecoverableAcceptance, OperationControl and JobInventory under ownership (JOB-A13).</p>
 <p>Wire identity: <code>abstraction.job/operator@1</code></p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
-<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become handler_error without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>List accepted operations of every caller scope of this provider, under the same bounds, cursor, session, replay and gap rules as JobInventory.ListWork. A cursor is bound to the caller and to this account-wide listing. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 (JOB-A13); forbidden and unavailable pages carry no snapshots. Snapshots expose no provider paths and no caller scope.</p>
 <h3><code>ListAccountWork</code></h3><p><code>request-response</code> <code>InventoryPage</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 <li>Argument 1: <code>string</code> <code>cursor</code> (required, including zero/false/empty)</li>
@@ -88,6 +116,28 @@
 <p>Record cancellation intent on the operation with this receipt operation id, whichever scope accepted it. The id is 1..128 bytes of lowercase ASCII letters, digits and &#39;-&#39;. Each call is decided by the rule abstraction.job/acceptance.cancel on abstraction.job/acceptance@1 (JOB-A13). The intent records the caller&#39;s scope. Observe the operation through its submitter or ListAccountWork for its terminal state.</p>
 <h3><code>CancelOperation</code></h3><p><code>request-response</code> <code>OperatorCancellation</code> · idempotent</p><ul>
 <li>Argument 1: <code>string</code> <code>operation_id</code> (required, including zero/false/empty)</li>
+</ul>
+<p>List the units of accepted work of every caller scope of this provider, one entry per unit at its head, under ListAccountWork&#39;s limit, session, replay and gap rules; limit is 1..64 units. A cursor is bound to the caller and to this listing: it never continues ListWork or ListAccountWork, and theirs never continue it. Each call reads at most 256 records, counting every node of every unit it reports; a page ends at a unit boundary, and its first unit is always reported. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read (JOB-Y10). An earlier operator@1 provider answers unknown_method.</p>
+<h3><code>ListAccountUnits</code></h3><p><code>request-response</code> <code>WorkUnitPage</code> · readonly</p><ul>
+<li>Argument 1: <code>string</code> <code>cursor</code> (required; length ..128 UTF-8 bytes; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>i64</code> <code>limit</code> (required, including zero/false/empty)</li>
+</ul>
+<p>Observe the unit holding this operation id, under CancelOperation&#39;s id rules: its nodes depth first, at most 256, with the unit&#39;s rolled-up progress. In a group unit the members are depth 0, in operation id order, each followed by its descendants. A malformed id is invalid; an id the provider does not hold is unknown. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read, so a refused caller learns nothing about the id (JOB-Y10). An earlier operator@1 provider answers unknown_method.</p>
+<h3><code>ReadAccountUnit</code></h3><p><code>request-response</code> <code>WorkTree</code> · readonly</p><ul>
+<li>Argument 1: <code>string</code> <code>operation_id</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Record pause intent on the operation with this id and on what CancelOperation reaches from it inside its unit: its unfinished descendants, and for a group member the group&#39;s unfinished members (JOB-Y9). Intent lands only on operations whose kind honours pause; cancel intent is kept. The id follows CancelOperation&#39;s rules. Each call is decided by the rule abstraction.job/acceptance.cancel on abstraction.job/acceptance@1 before any record is read, and the intent records the caller&#39;s scope (JOB-A21). An earlier operator@1 provider answers unknown_method.</p>
+<h3><code>PauseOperation</code></h3><p><code>request-response</code> <code>OperatorIntent</code> · idempotent</p><ul>
+<li>Argument 1: <code>string</code> <code>operation_id</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Record run intent on what PauseOperation reaches from this id, under its rules and its rule abstraction.job/acceptance.cancel (JOB-A21). An earlier operator@1 provider answers unknown_method.</p>
+<h3><code>ResumeOperation</code></h3><p><code>request-response</code> <code>OperatorIntent</code> · idempotent</p><ul>
+<li>Argument 1: <code>string</code> <code>operation_id</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Wait at most 30000ms for a change ListAccountWork or ListAccountUnits would answer differently, through the job store&#39;s change events and watch.Gate (JOB-N4). Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read, and the decision is rechecked after every read and wake. Provider restart or a foreign caller cursor gives gap. Cancellation ends only this read. An earlier operator@1 provider answers unknown_method.</p>
+<h3><code>ObserveAccountInventory</code></h3><p><code>request-response</code> <code>InventoryObservation</code> · readonly</p><ul>
+<li>Argument 1: <code>string</code> <code>after</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
 <h2 id="encoding">Encoding <span class="tag">[DEF-E1]</span></h2>
 <div class="wrap"><table>
@@ -106,10 +156,18 @@
 <div class="wrap"><table>
 <thead><tr><th>kind</th><th>types</th></tr></thead>
 <tbody>
-<tr><td>built in</td><td><code>AcceptanceOutcome</code> <code>CancellationOutcome</code> <code>FailureCause</code> <code>FailureClass</code> <code>InventoryOutcome</code> <code>LinkOutcome</code> <code>ObservationOutcome</code> <code>OperatorCancellationOutcome</code> <code>ResultOutcome</code> <code>WorkObservationMechanism</code> <code>WorkObservationOutcome</code> <code>WorkState</code> <code>binary</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
-<tr><td>declared below</td><td><code>OperationSnapshot</code> <code>Receipt</code> <code>RequestIdentity</code> <code>ResultChunk</code> <code>WorkFailure</code> <code>WorkProgress</code></td></tr>
-<tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;string&gt;</code></td></tr>
-<tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;OperationSnapshot&gt;</code></td></tr>
+<tr><td>built in</td><td><code>AcceptanceOutcome</code> <code>CancellationOutcome</code> <code>DependencyOn</code> <code>FailureCause</code> <code>FailureClass</code> <code>InventoryObservationOutcome</code> <code>InventoryOutcome</code> <code>LinkOutcome</code> <code>ObservationOutcome</code> <code>OperatorCancellationOutcome</code> <code>OperatorIntentOutcome</code> <code>ResultOutcome</code> <code>WorkObservationMechanism</code> <code>WorkObservationOutcome</code> <code>WorkState</code> <code>binary</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
+<tr><td>declared below</td><td><code>OperationSnapshot</code> <code>Receipt</code> <code>RequestIdentity</code> <code>ResultChunk</code> <code>Submission</code> <code>WorkFailure</code> <code>WorkProgress</code></td></tr>
+<tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;string&gt;</code> <code>map&lt;string,json&gt;</code></td></tr>
+<tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;OperationSnapshot&gt;</code> <code>list&lt;Receipt&gt;</code> <code>list&lt;SetMember&gt;</code> <code>list&lt;TreeNode&gt;</code> <code>list&lt;WorkUnit&gt;</code></td></tr>
+</tbody></table></div>
+<h3 id="named-types">Named types <span class="tag">[DEF-T2]</span></h3>
+<p class="meta">One spelling is written <span class="tag">[DEF-G2]</span> and a wider set is read <span class="tag">[DEF-G1]</span>; the width between them is the interoperability guarantee.</p>
+<div class="wrap"><table>
+<thead><tr><th>name</th><th>is</th><th>written</th><th>read</th><th>constraints</th></tr></thead>
+<tbody>
+<tr><td><code>ExtensionName</code></td><td><code>string</code></td><td>—</td><td>—</td><td><code>length 1..128 UTF-8 bytes; pattern no_control</code></td></tr>
+<tr><td><code>OperationRef</code></td><td><code>string</code></td><td>—</td><td>—</td><td><code>length 1..256 UTF-8 bytes; pattern no_control</code></td></tr>
 </tbody></table></div>
 <h2 id="structs">Structs <span class="tag">[DEF-T1]</span></h2>
 <p class="meta">A field is required, or says when it is omitted <span class="tag">[DEF-A4]</span>. Each struct says on its own what it does with a field name it has never heard of <span class="tag">[DEF-A7]</span>. A wire name never moves; where a language must spell it differently the field says so <span class="tag">[DEF-A2]</span>.</p>
@@ -132,6 +190,14 @@
 <tr><td>3</td><td><code>spec</code></td><td><code>binary</code></td><td>required</td><td>—</td></tr>
 <tr><td>4</td><td><code>required_guarantees</code></td><td><code>list&lt;string&gt;</code></td><td>required</td><td>—</td></tr>
 <tr><td>5</td><td><code>label</code></td><td><code>string</code></td><td>optional · omitted when absent</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SubmissionWithExtensions"><code>SubmissionWithExtensions</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>submission</code></td><td><code>Submission</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>extensions</code></td><td><code>map&lt;string,json&gt;</code></td><td>optional · omitted when zero; length ..8 entries; element [key] length 1..128 UTF-8 bytes; element [key] pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-Receipt"><a href="https://openabstractions.github.io/reference.html#concept-job.acceptance-receipt"><code>Receipt</code></a></h3>
 <p class="meta">unknown fields <code>refuse</code></p>
@@ -169,6 +235,36 @@
 <thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
 <tbody>
 <tr><td>1</td><td><code>outcome</code></td><td><code>CancellationOutcome</code></td><td>required</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SetMember"><code>SetMember</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>submission</code></td><td><code>Submission</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>parent</code></td><td><code>OperationRef</code></td><td>optional · omitted when zero; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>after</code></td><td><code>list&lt;string&gt;</code></td><td>optional · omitted when zero; length ..64 entries; element [] length 1..256 UTF-8 bytes; element [] pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>on</code></td><td><code>DependencyOn</code></td><td>optional · omitted when zero</td><td>—</td></tr>
+<tr><td>5</td><td><code>extensions</code></td><td><code>map&lt;string,json&gt;</code></td><td>optional · omitted when zero; length ..8 entries; element [key] length 1..128 UTF-8 bytes; element [key] pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-JobSet"><code>JobSet</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>members</code></td><td><code>list&lt;SetMember&gt;</code></td><td>required; length 1..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>2</td><td><code>group</code></td><td><code>bool</code></td><td>optional · omitted when zero</td><td>—</td></tr>
+<tr><td>3</td><td><code>label</code></td><td><code>string</code></td><td>optional · omitted when absent; length 1..256 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-SetAcceptance"><code>SetAcceptance</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>AcceptanceOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>receipts</code></td><td><code>list&lt;Receipt&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>reason</code></td><td><code>string</code></td><td>required; length ..4096 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>group</code></td><td><code>OperationRef</code></td><td>optional · omitted when zero; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-WorkProgress"><a href="https://openabstractions.github.io/reference.html#concept-job.progress"><code>WorkProgress</code></a></h3>
 <p class="meta">unknown fields <code>refuse</code></p>
@@ -247,6 +343,26 @@
 <tr><td>3</td><td><code>snapshot</code></td><td><code>OperationSnapshot</code></td><td>optional · omitted when absent</td><td>—</td></tr>
 <tr><td>4</td><td><code>mechanism</code></td><td><code>WorkObservationMechanism</code></td><td>required</td><td>—</td></tr>
 </tbody></table></div>
+<h3 id="struct-TreeNode"><code>TreeNode</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>snapshot</code></td><td><code>OperationSnapshot</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>parent</code></td><td><code>string</code></td><td>required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>group</code></td><td><code>OperationRef</code></td><td>optional · omitted when zero; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>depth</code></td><td><code>i64</code></td><td>required; range 0..256; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-WorkTree"><code>WorkTree</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>ObservationOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>progress</code></td><td><code>WorkProgress</code></td><td>required</td><td>—</td></tr>
+<tr><td>3</td><td><code>nodes</code></td><td><code>list&lt;TreeNode&gt;</code></td><td>required; length ..256 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>complete</code></td><td><code>bool</code></td><td>required</td><td>—</td></tr>
+</tbody></table></div>
 <h3 id="struct-InventoryPage"><code>InventoryPage</code></h3>
 <p class="meta">unknown fields <code>refuse</code></p>
 <div class="wrap"><table>
@@ -257,12 +373,53 @@
 <tr><td>3</td><td><code>next</code></td><td><code>string</code></td><td>required</td><td>—</td></tr>
 <tr><td>4</td><td><code>complete</code></td><td><code>bool</code></td><td>required</td><td>—</td></tr>
 </tbody></table></div>
+<h3 id="struct-InventoryObservation"><code>InventoryObservation</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>InventoryObservationOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>next</code></td><td><code>string</code></td><td>required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
 <h3 id="struct-OperatorCancellation"><code>OperatorCancellation</code></h3>
 <p class="meta">unknown fields <code>refuse</code></p>
 <div class="wrap"><table>
 <thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
 <tbody>
 <tr><td>1</td><td><code>outcome</code></td><td><code>OperatorCancellationOutcome</code></td><td>required</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-OperatorIntent"><code>OperatorIntent</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>OperatorIntentOutcome</code></td><td>required</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-WorkUnit"><code>WorkUnit</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>head</code></td><td><code>OperationRef</code></td><td>required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>2</td><td><code>group</code></td><td><code>bool</code></td><td>required</td><td>—</td></tr>
+<tr><td>3</td><td><code>state</code></td><td><code>WorkState</code></td><td>required</td><td>—</td></tr>
+<tr><td>4</td><td><code>progress</code></td><td><code>WorkProgress</code></td><td>required</td><td>—</td></tr>
+<tr><td>5</td><td><code>operations</code></td><td><code>i64</code></td><td>required; range 1..256; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>6</td><td><code>complete</code></td><td><code>bool</code></td><td>required</td><td>—</td></tr>
+<tr><td>7</td><td><code>cancellation_requested</code></td><td><code>bool</code></td><td>required</td><td>—</td></tr>
+<tr><td>8</td><td><code>label</code></td><td><code>string</code></td><td>optional · omitted when absent; length 1..256 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>9</td><td><code>waiting</code></td><td><code>string</code></td><td>optional · omitted when zero; length ..64 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>10</td><td><code>failure</code></td><td><code>WorkFailure</code></td><td>optional · omitted when absent</td><td>—</td></tr>
+</tbody></table></div>
+<h3 id="struct-WorkUnitPage"><code>WorkUnitPage</code></h3>
+<p class="meta">unknown fields <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>InventoryOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>units</code></td><td><code>list&lt;WorkUnit&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>next</code></td><td><code>string</code></td><td>required; length ..128 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>complete</code></td><td><code>bool</code></td><td>required</td><td>—</td></tr>
 </tbody></table></div>
 <h2 id="enums">Enumerations <span class="tag">[DEF-T5]</span></h2>
 <p>Enum fields carry JSON strings containing exact member wire spellings, never numeric IDs. Unknown names are preserved with grant and refused as bad_enum with refuse on read and write. Optional absent fields preserve presence separately from an empty string.</p>
@@ -291,6 +448,14 @@
 <tr><td>4</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
 <tr><td>5</td><td><code>unsupported</code></td><td><code>unsupported</code></td></tr>
 <tr><td>6</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
+</tbody></table></div>
+<h3 id="enum-DependencyOn"><code>DependencyOn</code></h3>
+<p class="meta">a member this reader does not know is <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>complete</code></td><td><code>complete</code></td></tr>
+<tr><td>2</td><td><code>terminal</code></td><td><code>terminal</code></td></tr>
 </tbody></table></div>
 <h3 id="enum-WorkState"><code>WorkState</code></h3>
 <p class="meta">a member this reader does not know is <code>refuse</code></p>
@@ -329,6 +494,7 @@
 <tr><td>9</td><td><code>transport</code></td><td><code>transport</code></td></tr>
 <tr><td>10</td><td><code>result_lost</code></td><td><code>result_lost</code></td></tr>
 <tr><td>11</td><td><code>credential</code></td><td><code>credential</code></td></tr>
+<tr><td>12</td><td><code>dependency</code></td><td><code>dependency</code></td></tr>
 </tbody></table></div>
 <h3 id="enum-ObservationOutcome"><code>ObservationOutcome</code></h3>
 <p class="meta">a member this reader does not know is <code>refuse</code></p>
@@ -405,6 +571,18 @@
 <tr><td>4</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
 <tr><td>5</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
 </tbody></table></div>
+<h3 id="enum-InventoryObservationOutcome"><code>InventoryObservationOutcome</code></h3>
+<p class="meta">a member this reader does not know is <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>changed</code></td><td><code>changed</code></td></tr>
+<tr><td>2</td><td><code>unchanged</code></td><td><code>unchanged</code></td></tr>
+<tr><td>3</td><td><code>gap</code></td><td><code>gap</code></td></tr>
+<tr><td>4</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
+<tr><td>5</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
+<tr><td>6</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
+</tbody></table></div>
 <h3 id="enum-OperatorCancellationOutcome"><code>OperatorCancellationOutcome</code></h3>
 <p class="meta">a member this reader does not know is <code>refuse</code></p>
 <div class="wrap"><table>
@@ -416,6 +594,20 @@
 <tr><td>4</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
 <tr><td>5</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
 <tr><td>6</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
+</tbody></table></div>
+<h3 id="enum-OperatorIntentOutcome"><code>OperatorIntentOutcome</code></h3>
+<p class="meta">a member this reader does not know is <code>refuse</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>requested</code></td><td><code>requested</code></td></tr>
+<tr><td>2</td><td><code>already_terminal</code></td><td><code>already_terminal</code></td></tr>
+<tr><td>3</td><td><code>cancel_requested</code></td><td><code>cancel_requested</code></td></tr>
+<tr><td>4</td><td><code>unsupported</code></td><td><code>unsupported</code></td></tr>
+<tr><td>5</td><td><code>unknown</code></td><td><code>unknown</code></td></tr>
+<tr><td>6</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
+<tr><td>7</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
+<tr><td>8</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
 </tbody></table></div>
 <h2 id="constants">Constants <span class="tag">[DEF-A6]</span></h2>
 <div class="wrap"><table>

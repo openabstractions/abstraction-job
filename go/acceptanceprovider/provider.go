@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -65,15 +67,32 @@ type journal struct {
 	Reason           string
 	WorkSpec         []byte   `json:",omitempty"`
 	WorkRequires     []string `json:",omitempty"`
+	OfferDownload    bool     `json:",omitempty"`
 	// Origin is empty for admitted submissions. legacyMigrationOrigin marks work
 	// an operator mapping converted; only such journals use LegacyPreparer.
 	Origin string `json:",omitempty"`
 	// ResultLost records JOB-A10: a published operation's result bytes are gone.
 	ResultLost bool `json:",omitempty"`
+	// ResultLinked records that LinkResult once gave the result another name
+	// [JOB-A17]. Only such a result is collected, once it has no other name
+	// left [DL-R37].
+	ResultLinked bool `json:",omitempty"`
 	// Label is the JOB-A12 display label stored once at acceptance, and
 	// LabelDerived marks one the executor derived. Arguments never carry it.
 	Label        string `json:",omitempty"`
 	LabelDerived bool   `json:",omitempty"`
+	// Extensions are the submission extensions the kind declared, stored
+	// once at acceptance and copied into the operation record [JOB-A20].
+	// Arguments never carry them.
+	Extensions map[string]json.RawMessage `json:",omitempty"`
+	// Parent, After, AfterOn and Group are the relations a set member's
+	// operation record carries; Set names the set journal that admitted it
+	// [JOB-Y1..Y5].
+	Parent  string   `json:",omitempty"`
+	After   []string `json:",omitempty"`
+	AfterOn string   `json:",omitempty"`
+	Group   string   `json:",omitempty"`
+	Set     string   `json:",omitempty"`
 }
 
 const legacyMigrationOrigin = "abstraction.job/legacy-migration@1"
@@ -86,8 +105,11 @@ func (j *journal) workSpec() []byte {
 }
 
 type Provider struct {
-	resultMu          sync.RWMutex // ReadResult/LinkResult share; collection excludes both.
-	observation       workObservationState
+	resultMu    sync.RWMutex // ReadResult/LinkResult share; collection excludes both.
+	observation workObservationState
+	// inventoryJournals caches decoded journals for the inventory observes
+	// (JOB-N4).
+	inventoryJournals journalCache
 	canonicalSubjects bool // configured before sharing; AcquireHost is the lifecycle owner
 	inventory         inventoryState
 	root              string
@@ -96,8 +118,8 @@ type Provider struct {
 	executor          Executor
 	subjectsMu        sync.RWMutex
 	subjects          map[string]journalSubject
-	// journalLost holds unfinished operations whose journal the start moved
-	// aside. A standing rule cannot decide them again and holds them.
+	// journalLost holds unfinished operations no readable journal names after
+	// the start set one aside. They are neither offered nor claimed.
 	journalLost map[string]bool
 	// features caches storage features already recorded in the owner header.
 	features sync.Map
@@ -105,22 +127,45 @@ type Provider struct {
 	fault func(string) error
 	// report receives failures no reply carries; see SetErrorReporter.
 	report func(error)
+	// options are the start settings Open was given.
+	options Options
 	// linkAuthority decides LinkResult's caller authority; nil is
 	// SameAuthority [JOB-A17].
 	linkAuthority LinkAuthority
+	// resultLinked hears each name LinkResult made; nil hears nothing.
+	resultLinked func(ResultLinked)
 	// standing decides accepted work again while it runs [JOB-A18].
 	standing standingState
+	// treeActive is set while unfinished work may name a relation
+	// [JOB-Y1..Y9]. treeWake tells the tree clock a new relation arrived.
+	treeActive   atomic.Bool
+	treeWake     chan struct{}
+	treeWakeOnce sync.Once
+	// children indexes accepted operations by their parent, and pendingSets
+	// maps a prepared set's unwritten member journals to the set; both are
+	// guarded by subjectsMu [JOB-Y2, JOB-Y6].
+	children    map[string][]string
+	pendingSets map[string]string
+	// groups indexes accepted operations by their group, guarded by
+	// subjectsMu [JOB-Y10].
+	groups map[string][]string
 }
 
 type journalSubject struct {
 	scope       string
 	subject     *AuthenticatedSubject
 	origin      string
+	workOrigin  string
 	evidence    string
 	journalPath string
+	offer       bool
 	// kind is the accepted submission's kind, which a standing decision
 	// names [JOB-A18].
 	kind string
+	// parent is the operation this one is a child of [JOB-Y6], and group the
+	// group it is a member of [JOB-Y10].
+	parent string
+	group  string
 }
 
 // ErrOperationScope reports an operation accepted in another caller scope.
@@ -196,6 +241,19 @@ func (p *Provider) executionSubjectForOperation(operationID, scope string) (*Aut
 	return p.SubjectForOperation(operationID, scope)
 }
 
+func (p *Provider) migratedOperation(operationID string) (bool, error) {
+	p.subjectsMu.RLock()
+	record, found := p.subjects[operationID]
+	p.subjectsMu.RUnlock()
+	if !found {
+		return false, errors.New("acceptance: operation migration evidence unavailable")
+	}
+	if _, err := p.indexedJournal(operationID, record); err != nil {
+		return false, err
+	}
+	return record.workOrigin == legacyMigrationOrigin, nil
+}
+
 func (p *Provider) indexedJournal(operationID string, record journalSubject) (*journal, error) {
 	// Re-read durable evidence instead of granting on a cached subject alone.
 	if err := regularFile(record.journalPath); err != nil {
@@ -208,6 +266,9 @@ func (p *Provider) indexedJournal(operationID string, record journalSubject) (*j
 	j, err := p.decodeJournal(data)
 	if err != nil || j.Receipt == nil || j.Receipt.OperationID != operationID || j.Scope != record.scope || j.SubjectOrigin != record.origin || j.SubjectEvidence != record.evidence || (j.Subject == nil) != (record.subject == nil) || (j.Subject != nil && *j.Subject != *record.subject) || p.requestPath(j.Scope, j.Identity) != record.journalPath {
 		return nil, errors.New("acceptance: operation subject evidence unavailable")
+	}
+	if j.Origin != record.workOrigin {
+		return nil, errors.New("acceptance: operation migration evidence changed")
 	}
 	return j, nil
 }
@@ -222,8 +283,13 @@ func (p *Provider) indexJournal(path string, j *journal) error {
 	if p.subjects == nil {
 		p.subjects = make(map[string]journalSubject)
 	}
-	if prior, ok := p.subjects[id]; ok && prior.journalPath != path {
-		return errors.New("acceptance: duplicate operation association")
+	if prior, ok := p.subjects[id]; ok {
+		if prior.journalPath != path {
+			return errors.New("acceptance: duplicate operation association")
+		}
+		if prior.workOrigin != j.Origin {
+			return errors.New("acceptance: operation migration evidence changed")
+		}
 	}
 	var subject *AuthenticatedSubject
 	if j.Subject != nil {
@@ -234,7 +300,26 @@ func (p *Provider) indexJournal(path string, j *journal) error {
 	if j.Arguments != nil {
 		kind = j.Arguments.Kind
 	}
-	p.subjects[id] = journalSubject{scope: j.Scope, subject: subject, origin: j.SubjectOrigin, evidence: j.SubjectEvidence, journalPath: path, kind: kind}
+	if _, known := p.subjects[id]; !known && j.Parent != "" {
+		if p.children == nil {
+			p.children = map[string][]string{}
+		}
+		p.children[j.Parent] = append(p.children[j.Parent], id)
+	}
+	if _, known := p.subjects[id]; !known && j.Group != "" {
+		if p.groups == nil {
+			p.groups = map[string][]string{}
+		}
+		p.groups[j.Group] = append(p.groups[j.Group], id)
+	}
+	p.subjects[id] = journalSubject{scope: j.Scope, subject: subject, origin: j.SubjectOrigin, workOrigin: j.Origin, evidence: j.SubjectEvidence, journalPath: path, offer: j.OfferDownload, kind: kind, parent: j.Parent, group: j.Group}
+	if subject != nil {
+		p.standing.wakeClock()
+	}
+	if j.Parent != "" || len(j.After) > 0 || j.Group != "" {
+		p.treeActive.Store(true)
+		p.wakeTree()
+	}
 	return nil
 }
 
@@ -272,6 +357,15 @@ type SubjectServingExecutor interface {
 	ServeWithSubjectLookup(context.Context, job.Store, SubjectLookup) error
 }
 
+// MigrationLookup reports whether MigrateLegacy created the operation,
+// read from its checked journal. An error means the fact is unavailable.
+type MigrationLookup func(operationID string) (bool, error)
+
+// MigrationServingExecutor receives the subject and migration lookups.
+type MigrationServingExecutor interface {
+	ServeWithMigrationLookup(context.Context, job.Store, SubjectLookup, MigrationLookup) error
+}
+
 // GuaranteedExecutor prepares execution requirements under the same deterministic,
 // side-effect-free contract as Prepare. A profile preserves the meaning of every
 // advertised promise across restarts. Dependencies may remain unavailable while
@@ -290,6 +384,14 @@ type GuaranteedExecutor interface {
 // limits, leaves the label absent. It runs before acceptance and has no effects.
 type LabelDeriver interface {
 	DeriveLabel(kind string, spec []byte) string
+}
+
+// ExtensionDeclarer is an optional part of an Executor: the record extensions
+// a submission of kind may set [JOB-A20]. The provider copies a declared key
+// into the operation record at acceptance and drops every other with one
+// log line. The kind reads the value; one it cannot read takes its default.
+type ExtensionDeclarer interface {
+	SubmitExtensions(kind string) []string
 }
 
 // LegacyPreparer reproduces work recorded before service ownership. It is used
@@ -318,15 +420,18 @@ type RecoverableExecutor interface {
 // executor's reason when a rights decision refused this caller, "invalid"
 // with the reason for any other refusal the caller can repair (the same
 // identity is admissible afterwards in both cases), or "unavailable" when the
-// executor could not obtain its decision [JOB-A9]. It has no effects.
+// executor could not obtain its decision [JOB-A9]. It has no effects. ctx is
+// the Submit call's context, which ends at the caller's deadline
+// (abstraction-ipc IPC-A1) or when the caller closes.
 type AdmissionChecker interface {
-	CheckAdmission(scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string)
+	CheckAdmission(ctx context.Context, scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string)
 }
 
-// SubjectAdmissionChecker evaluates a new key using receiver-bound identity.
-// The executor still checks current rights at the point of use.
+// SubjectAdmissionChecker evaluates a new key using receiver-bound identity,
+// within the Submit call's context. The executor still checks current rights
+// at the point of use.
 type SubjectAdmissionChecker interface {
-	CheckSubjectAdmission(binding Binding, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string)
+	CheckSubjectAdmission(ctx context.Context, binding Binding, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string)
 }
 
 // SupportedGuarantees is the vocabulary this configured provider can negotiate.
@@ -507,16 +612,16 @@ func (p *Provider) prepareOrigin(scope, id string, s api.Submission, origin stri
 	return bytes.Clone(work), slices.Clone(requires), err
 }
 
-func OpenWithExecutor(root, logicalOwner string, executor Executor) (*Provider, error) {
-	return open(root, logicalOwner, executor, false)
+func OpenWithExecutor(root, logicalOwner string, executor Executor, options ...Options) (*Provider, error) {
+	return open(root, logicalOwner, executor, false, startOptions(options))
 }
 
 // OpenManaged opens private service-owned storage and retains its logical owner
 // across restarts. A fresh root allocates its owner under the existing owner.json
 // CAS lock. Existing acceptance configuration must have a compatible profile;
 // unowned legacy jobs are never adopted. This is a service configuration API.
-func OpenManaged(root string, executor Executor) (*Provider, error) {
-	return open(root, "", executor, true)
+func OpenManaged(root string, executor Executor, options ...Options) (*Provider, error) {
+	return open(root, "", executor, true, startOptions(options))
 }
 
 // LogicalOwner is the persistent receipt and discovery identity of this provider.
@@ -544,6 +649,21 @@ func (p *Provider) Execute(ctx context.Context) error {
 			<-done
 		}()
 	}
+	// Groups, dependency failures and cascaded cancels run beside the
+	// executor and stop before Execute returns [JOB-Y3, JOB-Y5, JOB-Y9].
+	tree, stopTree := context.WithCancel(ctx)
+	treeDone := make(chan struct{})
+	go func() {
+		defer close(treeDone)
+		p.treeClock(tree)
+	}()
+	defer func() {
+		stopTree()
+		<-treeDone
+	}()
+	if executor, ok := p.executor.(MigrationServingExecutor); ok {
+		return executor.ServeWithMigrationLookup(ctx, store, p.executionSubjectForOperation, p.migratedOperation)
+	}
 	if executor, ok := p.executor.(SubjectServingExecutor); ok {
 		return executor.ServeWithSubjectLookup(ctx, store, p.executionSubjectForOperation)
 	}
@@ -554,11 +674,13 @@ func (p *Provider) Execute(ctx context.Context) error {
 // storage on a filesystem supported by CAS. Never expose it through a client API.
 // Recovery completes prepared insertions before the provider becomes available.
 // Journal/epoch records are retained indefinitely; no expiry or rotation occurs.
-func Open(root, logicalOwner string) (*Provider, error) {
-	return open(root, logicalOwner, nil, false)
+// A journal the start cannot use is set aside and the provider starts with the
+// rest; options may name a hook that hears each one.
+func Open(root, logicalOwner string, options ...Options) (*Provider, error) {
+	return open(root, logicalOwner, nil, false, startOptions(options))
 }
 
-func open(root, logicalOwner string, executor Executor, managed bool) (*Provider, error) {
+func open(root, logicalOwner string, executor Executor, managed bool, options Options) (*Provider, error) {
 	if root == "" || (!managed && logicalOwner == "") || len(logicalOwner) > 1024 || !utf8.ValidString(logicalOwner) {
 		return nil, fmt.Errorf("acceptance: root and logical owner required")
 	}
@@ -575,7 +697,7 @@ func open(root, logicalOwner string, executor Executor, managed bool) (*Provider
 	if _, err = checkConfiguration(root, logicalOwner, version, profile, managed); err != nil {
 		return nil, err
 	}
-	p := &Provider{root: root, executor: executor}
+	p := &Provider{root: root, executor: executor, options: options}
 	if err = os.MkdirAll(p.requests(), 0700); err != nil {
 		return nil, err
 	}
@@ -611,6 +733,10 @@ func open(root, logicalOwner string, executor Executor, managed bool) (*Provider
 	if err != nil {
 		return nil, err
 	}
+	preparedSets, err := p.recoverSets()
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(p.requests())
 	if err != nil {
 		return nil, err
@@ -620,37 +746,25 @@ func open(root, logicalOwner string, executor Executor, managed bool) (*Provider
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		path := filepath.Join(p.requests(), entry.Name())
-		if err := regularFile(path); err != nil {
-			return nil, err
-		}
-		b, err := cas.Read(path)
-		if err != nil {
-			return nil, err
-		}
-		// One unreadable journal costs only its own key's replay; the
-		// provider starts with the rest.
-		j, err := p.loadStartJournal(path, b)
+		// One journal the start cannot use costs only its own operation;
+		// the provider starts with the rest.
+		j, err := p.startJournal(filepath.Join(p.requests(), entry.Name()))
 		if err != nil {
 			return nil, err
 		}
 		if j == nil {
 			skipped = true
-			continue
-		}
-		if err := p.indexJournal(path, j); err != nil {
-			return nil, err
-		}
-		if j.Phase != "sealed" {
-			if err := p.materialize(path); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// A journal moved aside on an earlier start leaves its work unjournaled
 	// on every later start, so the hold is decided again each time.
 	if skipped || p.quarantinedJournals() {
 		p.holdUnjournaledWork()
+	}
+	for _, path := range preparedSets {
+		if err := p.publishSet(path); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }
@@ -674,6 +788,17 @@ type bound struct {
 	provider *Provider
 	scope    string
 	binding  Binding
+	// ctx is the serving call's context; nil outside one.
+	ctx func() context.Context
+}
+
+// callContext is the serving call's context, which ends at the caller's
+// deadline or close, or the background outside a call.
+func (b *bound) callContext() context.Context {
+	if b.ctx == nil {
+		return context.Background()
+	}
+	return b.ctx()
 }
 
 func (p *Provider) requests() string { return filepath.Join(p.root, "acceptance", "requests") }
@@ -723,22 +848,22 @@ func (p *Provider) readJournal(scope string, id api.RequestIdentity) (*journal, 
 // attemptEvidence gathers JOB-A7 evidence for id from earlier attempts. Every
 // state it relies on (failed, sealed) is irreversible, so evidence read before
 // the journal lock stays true when the lock is taken.
-func (b *bound) attemptEvidence(id api.RequestIdentity) api.AttemptEvidence {
+func (b *bound) attemptEvidence(id api.RequestIdentity) AttemptEvidence {
 	p := b.provider
 	previous := id
 	previous.Attempt--
 	previousOwner, err := b.ownershipSnapshot(previous)
 	if err != nil {
-		return api.AttemptEvidence{Previous: "contradictory"}
+		return AttemptEvidence{Previous: "contradictory"}
 	}
 	j, path, err := p.readJournal(previousOwner.scope, previous)
 	switch {
 	case err != nil:
-		return api.AttemptEvidence{Previous: "contradictory"}
+		return AttemptEvidence{Previous: "contradictory"}
 	case j == nil:
-		return api.AttemptEvidence{Previous: "absent"}
+		return AttemptEvidence{Previous: "absent"}
 	}
-	e := api.AttemptEvidence{Previous: "sealed"}
+	e := AttemptEvidence{Previous: "sealed"}
 	if j.Phase != "sealed" {
 		e.Previous = "accepted"
 		if p.materialize(path) == nil {
@@ -763,10 +888,10 @@ func (b *bound) attemptEvidence(id api.RequestIdentity) api.AttemptEvidence {
 		earlier.Attempt--
 		earlierOwner, lookupErr := b.ownershipSnapshot(earlier)
 		if lookupErr != nil {
-			return api.AttemptEvidence{Previous: "contradictory"}
+			return AttemptEvidence{Previous: "contradictory"}
 		}
 		if walk, _, err = p.readJournal(earlierOwner.scope, earlier); err != nil {
-			return api.AttemptEvidence{Previous: "contradictory"}
+			return AttemptEvidence{Previous: "contradictory"}
 		}
 	}
 	return e
@@ -827,11 +952,29 @@ func (p *Provider) decodeJournal(b []byte) (*journal, error) {
 			return nil, errors.New("acceptance: invalid native ownership profile")
 		}
 	}
-	if label, err := api.NormalizeLabel(j.Label); err != nil || label != j.Label || (j.LabelDerived && j.Label == "") {
+	if label, err := NormalizeLabel(j.Label); err != nil || label != j.Label || (j.LabelDerived && j.Label == "") {
 		return nil, fmt.Errorf("acceptance: invalid recovery label")
 	}
+	if err := validStoredExtensions(j.Extensions); err != nil {
+		return nil, err
+	}
+	if err := p.validateRelations(&j); err != nil {
+		return nil, err
+	}
+	if j.OfferDownload {
+		if _, marked := p.features.Load(storageFeatureOfferMembers); !marked && !slices.Contains(p.config.Features, storageFeatureOfferMembers) {
+			return nil, errors.New("acceptance: offer download member storage feature missing")
+		}
+		if j.Set == "" || j.OwnershipProfile != nativeOwnershipProfile || j.SubjectOrigin != "local" ||
+			j.Origin != "" || j.Arguments == nil || j.Arguments.Kind != offerDownloadKind {
+			return nil, errors.New("acceptance: inconsistent offer download member")
+		}
+	}
 	if j.Phase == "sealed" {
-		if j.Arguments != nil || j.Receipt != nil || len(j.WorkSpec) != 0 || len(j.WorkRequires) != 0 || j.Origin != "" || j.ResultLost || j.Label != "" {
+		if j.Parent != "" || len(j.After) != 0 || j.AfterOn != "" || j.Group != "" || j.Set != "" {
+			return nil, fmt.Errorf("acceptance: contradictory seal")
+		}
+		if j.Arguments != nil || j.Receipt != nil || len(j.WorkSpec) != 0 || len(j.WorkRequires) != 0 || j.Origin != "" || j.ResultLost || j.ResultLinked || j.Label != "" || len(j.Extensions) != 0 {
 			return nil, fmt.Errorf("acceptance: contradictory seal")
 		}
 		return &j, nil
@@ -847,7 +990,7 @@ func (p *Provider) decodeJournal(b []byte) (*journal, error) {
 			return nil, fmt.Errorf("acceptance: invalid operation identifier")
 		}
 	}
-	v := api.ReconcileEvidence(j.Scope, p.config.Owner, j.Identity, nil, api.Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true})
+	v := ReconcileEvidence(j.Scope, p.config.Owner, j.Identity, nil, Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true})
 	if v.Outcome != api.AcceptanceOutcomeAccepted || j.Receipt.HistoryRetentionMs != p.config.RetentionMs {
 		return nil, fmt.Errorf("acceptance: contradictory recovery receipt")
 	}
@@ -877,7 +1020,7 @@ func (p *Provider) decodeJournal(b []byte) (*journal, error) {
 }
 
 func validateSpec(s api.Submission) error {
-	if err := api.ValidateSubmission(s); err != nil {
+	if err := ValidateSubmission(s); err != nil {
 		return err
 	}
 	if len(s.Identity.Key) > 1024 || len(s.Identity.HistoryEpoch) > 1024 || len(s.Kind) > 256 || len(s.RequiredGuarantees) > 64 || len(s.Spec) > MaxSpecBytes {
@@ -905,19 +1048,35 @@ func outcome(word api.AcceptanceOutcome, reason string) api.AcceptanceResult {
 	return api.AcceptanceResult{Outcome: word, Reason: reason}
 }
 
+// Submit is SubmitWithExtensions with none [JOB-A20].
 func (b *bound) Submit(s api.Submission) (api.AcceptanceResult, error) {
+	return b.submit(s, nil)
+}
+
+// SubmitWithExtensions decides as Submit does, and keeps the extensions the
+// kind declares settable at submission. A Submit and a SubmitWithExtensions
+// of one identity are one request [JOB-A20].
+func (b *bound) SubmitWithExtensions(r api.SubmissionWithExtensions) (api.AcceptanceResult, error) {
+	return b.submit(r.Submission, r.Extensions)
+}
+
+func (b *bound) submit(s api.Submission, extensions map[string]api.Raw) (api.AcceptanceResult, error) {
 	if b.scope == "" {
 		return outcome(api.AcceptanceOutcomeForbidden, "caller not authorized"), nil
 	}
 	if err := validateSpec(s); err != nil {
 		return outcome(api.AcceptanceOutcomeInvalid, "invalid or oversized job submission"), nil
 	}
+	if err := validExtensions(extensions); err != nil {
+		return outcome(api.AcceptanceOutcomeInvalid, "invalid submission extensions"), nil
+	}
 	// Snapshot caller memory before retaining arguments in a transaction.
 	s.Spec = slices.Clone(s.Spec)
 	s.RequiredGuarantees = slices.Clone(s.RequiredGuarantees)
-	// The label is outside JOB-A2 equality. It leaves the arguments here and is
-	// stored beside them once, at acceptance [JOB-A12].
-	label := b.provider.label(s)
+	// The label and the extensions are outside JOB-A2 equality. The label
+	// leaves the arguments here, and both are stored beside them once, at
+	// acceptance [JOB-A12, JOB-A20].
+	label := b.provider.label(s, extensions)
 	s.Label = ""
 	return b.resolve(s.Identity, &s, label)
 }
@@ -928,28 +1087,92 @@ func (b *bound) Reconcile(id api.RequestIdentity) (api.AcceptanceResult, error) 
 	return b.resolve(id, nil, storedLabel{})
 }
 
-// storedLabel is the display label a new acceptance stores [JOB-A12].
+// storedLabel is what a new acceptance stores beside the arguments: the
+// display label [JOB-A12] and the declared submission extensions [JOB-A20].
 type storedLabel struct {
-	text    string
-	derived bool
+	text       string
+	derived    bool
+	extensions map[string]json.RawMessage
 }
 
 // label chooses the stored label for a validated submission: the caller's
-// trimmed label, or else one the executor derives within the same limits.
-func (p *Provider) label(s api.Submission) storedLabel {
+// trimmed label, or else one the executor derives within the same limits. It
+// also keeps the submission extensions the kind declares.
+func (p *Provider) label(s api.Submission, submitted map[string]api.Raw) storedLabel {
+	extensions := p.submitted(s.Kind, submitted)
 	//unchecked: a failed normalize just leaves text empty, which the check below already treats as "derive one instead"
-	if text, _ := api.NormalizeLabel(s.Label); text != "" {
-		return storedLabel{text: text}
+	if text, _ := NormalizeLabel(s.Label); text != "" {
+		return storedLabel{text: text, extensions: extensions}
 	}
 	deriver, ok := p.executor.(LabelDeriver)
 	if !ok {
-		return storedLabel{}
+		return storedLabel{extensions: extensions}
 	}
-	text, err := api.NormalizeLabel(deriver.DeriveLabel(s.Kind, bytes.Clone(s.Spec)))
+	text, err := NormalizeLabel(deriver.DeriveLabel(s.Kind, bytes.Clone(s.Spec)))
 	if err != nil || text == "" {
-		return storedLabel{}
+		return storedLabel{extensions: extensions}
 	}
-	return storedLabel{text: text, derived: true}
+	return storedLabel{text: text, derived: true, extensions: extensions}
+}
+
+// submitted keeps the extensions of a validated submission that its kind's
+// executor declares settable at submission, and drops every other with one
+// log line naming the dropped keys [JOB-A20]. A name of the job layer's own
+// is never kept, whatever an executor declares.
+func (p *Provider) submitted(kind string, extensions map[string]api.Raw) map[string]json.RawMessage {
+	if len(extensions) == 0 {
+		return nil
+	}
+	var declared []string
+	if d, ok := p.executor.(ExtensionDeclarer); ok {
+		declared = d.SubmitExtensions(kind)
+	}
+	kept := map[string]json.RawMessage{}
+	var dropped []string
+	for _, name := range slices.Sorted(maps.Keys(extensions)) {
+		if slices.Contains(declared, name) && !strings.HasPrefix(name, "abstraction.job/") {
+			kept[name] = json.RawMessage(extensions[name])
+			continue
+		}
+		dropped = append(dropped, name)
+	}
+	if len(dropped) > 0 {
+		p.reportError(fmt.Errorf("acceptance: a %s submission's undeclared extensions were dropped: %s", kind, strings.Join(dropped, ", ")))
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
+// validStoredExtensions checks a journal's stored extensions against the
+// JOB-A20 bounds.
+func validStoredExtensions(extensions map[string]json.RawMessage) error {
+	if len(extensions) == 0 {
+		return nil
+	}
+	raw := make(map[string]api.Raw, len(extensions))
+	for name, value := range extensions {
+		if strings.HasPrefix(name, "abstraction.job/") {
+			return fmt.Errorf("acceptance: invalid recovery extensions")
+		}
+		raw[name] = api.Raw(value)
+	}
+	if validExtensions(raw) != nil {
+		return fmt.Errorf("acceptance: invalid recovery extensions")
+	}
+	return nil
+}
+
+// applySubmitted carries a journal's submission extensions into its
+// operation record, named in content and never critical [JOB-A20].
+func applySubmitted(r *job.Record, j *journal) error {
+	for _, name := range slices.Sorted(maps.Keys(j.Extensions)) {
+		if err := r.SetSubmitted(name, j.Extensions[name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *bound) resolve(id api.RequestIdentity, s *api.Submission, label storedLabel) (api.AcceptanceResult, error) {
@@ -985,12 +1208,19 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 	selected.scope = snapshot.scope
 	b = &selected
 	path := p.requestPath(b.scope, id)
+	if inSet, err := p.completePendingSet(path); err != nil {
+		p.reportError(err)
+		return outcome(api.AcceptanceOutcomeUnavailable, "prepared set completion unavailable"), nil
+	} else if inSet {
+		// The identity belongs to a set: its journal now answers [JOB-Y2].
+		return api.AcceptanceResult{}, errOwnershipChanged
+	}
 	if err := regularFile(path); err != nil {
 		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
 	}
 	var eligibility api.AcceptanceResult
 	if id.Attempt > 0 {
-		eligibility = api.AttemptEligibility(id, s, b.attemptEvidence(id))
+		eligibility = AttemptEligibility(id, s, b.attemptEvidence(id))
 	}
 	if id.Attempt > 0 && eligibility.Outcome == 0 {
 		// A journal with a nonzero attempt needs the storage feature first, so an
@@ -1005,6 +1235,11 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 	if label.text != "" {
 		// A labelled journal needs its storage feature first, as attempts do.
 		if err := p.ensureFeature(StorageFeatureLabels); err != nil {
+			return outcome(api.AcceptanceOutcomeUnknown, "owner storage feature unavailable"), nil
+		}
+	}
+	if len(label.extensions) != 0 {
+		if err := p.ensureFeature(StorageFeatureExtensions); err != nil {
 			return outcome(api.AcceptanceOutcomeUnknown, "owner storage feature unavailable"), nil
 		}
 	}
@@ -1090,6 +1325,7 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 			}
 			j.Arguments = s
 			j.Label, j.LabelDerived = label.text, label.derived
+			j.Extensions = label.extensions
 			j.Receipt = &api.Receipt{Identity: id, LogicalOwner: p.config.Owner, OperationID: operationID, AcceptedGuarantees: accepted, HistoryRetentionMs: p.config.RetentionMs}
 		}
 		return json.Marshal(j)
@@ -1113,14 +1349,14 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 	// A rights refusal is no result of the work: the same request submitted
 	// again is decided again and, when it is now permitted, runs again under
 	// this identity [JOB-A19].
-	if s != nil && j.Phase == "published" && j.Receipt != nil && j.Arguments != nil && api.ReconcileEvidence(b.scope, p.config.Owner, id, s, api.Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true}).Outcome == api.AcceptanceOutcomeAccepted {
+	if s != nil && j.Phase == "published" && j.Receipt != nil && j.Arguments != nil && ReconcileEvidence(b.scope, p.config.Owner, id, s, Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true}).Outcome == api.AcceptanceOutcomeAccepted {
 		next, refused := b.rerunRefused(path, j, *s)
 		if refused != nil {
 			return *refused, nil
 		}
 		j = next
 	}
-	v := api.ReconcileEvidence(b.scope, p.config.Owner, id, s, api.Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true, SealedNonAcceptance: j.Phase == "sealed"})
+	v := ReconcileEvidence(b.scope, p.config.Owner, id, s, Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true, SealedNonAcceptance: j.Phase == "sealed"})
 	if j.Phase == "sealed" {
 		v.Reason = j.Reason
 	}
@@ -1200,12 +1436,12 @@ func (b *bound) admission(s api.Submission) (api.AcceptanceResult, bool) {
 	word, reason := api.AcceptanceOutcomeAccepted, ""
 	if b.binding.Subject != nil {
 		if subjectChecker, ok := p.executor.(SubjectAdmissionChecker); ok {
-			word, reason = subjectChecker.CheckSubjectAdmission(b.binding, s.Kind, bytes.Clone(s.Spec), extra)
+			word, reason = subjectChecker.CheckSubjectAdmission(b.callContext(), b.binding, s.Kind, bytes.Clone(s.Spec), extra)
 		} else {
-			word, reason = checker.CheckAdmission(b.scope, s.Kind, bytes.Clone(s.Spec), extra)
+			word, reason = checker.CheckAdmission(b.callContext(), b.scope, s.Kind, bytes.Clone(s.Spec), extra)
 		}
 	} else {
-		word, reason = checker.CheckAdmission(b.scope, s.Kind, bytes.Clone(s.Spec), extra)
+		word, reason = checker.CheckAdmission(b.callContext(), b.scope, s.Kind, bytes.Clone(s.Spec), extra)
 	}
 	if word != api.AcceptanceOutcomeInvalid && word != api.AcceptanceOutcomeForbidden && word != api.AcceptanceOutcomeUnavailable {
 		return api.AcceptanceResult{}, false
@@ -1228,6 +1464,8 @@ func (p *Provider) materialize(path string) error {
 	}
 	// The same CAS journal lock spans lookup, insertion and published transition.
 	// A reconciling process cannot seal a prepared admission or allocate another ID.
+	// The account units list a journal once it is published (JOB-N4).
+	defer p.advanceInventory()
 	return cas.ChangeLimit(path, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
 		j, err := p.decodeJournal(cur)
 		if err != nil {
@@ -1238,7 +1476,14 @@ func (p *Provider) materialize(path string) error {
 		}
 		r, err := p.loadOperationRecord(j.Receipt.OperationID)
 		if errors.Is(err, job.ErrNotFound) && j.Phase == "prepared" {
-			_, err = p.store.Submit(job.Record{ID: j.Receipt.OperationID, Kind: j.Arguments.Kind, Spec: j.workSpec(), Requires: slices.Clone(j.WorkRequires)})
+			record := job.Record{ID: j.Receipt.OperationID, Kind: j.Arguments.Kind, Spec: j.workSpec(), Requires: slices.Clone(j.WorkRequires)}
+			if err = applyRelations(&record, j); err != nil {
+				return nil, err
+			}
+			if err = applySubmitted(&record, j); err != nil {
+				return nil, err
+			}
+			_, err = p.store.Submit(record)
 			if err != nil {
 				return nil, err
 			}
@@ -1265,7 +1510,7 @@ func (p *Provider) materialize(path string) error {
 // evidence, whether recovery required the journal lock or was already published.
 func validateOperationRecord(j *journal, r *job.Record) error {
 	var a, c bytes.Buffer
-	if json.Compact(&a, r.Spec) != nil || json.Compact(&c, j.workSpec()) != nil || r.ID != j.Receipt.OperationID || r.Kind != j.Arguments.Kind || !bytes.Equal(a.Bytes(), c.Bytes()) || !slices.Equal(r.Requires, j.WorkRequires) {
+	if json.Compact(&a, r.Spec) != nil || json.Compact(&c, j.workSpec()) != nil || r.ID != j.Receipt.OperationID || r.Kind != j.Arguments.Kind || !bytes.Equal(a.Bytes(), c.Bytes()) || !slices.Equal(r.Requires, j.WorkRequires) || !relationsMatch(j, r) {
 		return fmt.Errorf("acceptance: operation does not match admission")
 	}
 	return nil
@@ -1280,6 +1525,21 @@ func (b *bound) CancelWork(id api.RequestIdentity) (api.CancellationResult, erro
 		return api.CancellationResult{Outcome: api.CancellationOutcomeUnknown}, nil
 	}
 	_, err = b.provider.store.SetIntent(v.Receipt.OperationID, job.WantCancel, b.scope)
+	staged := errors.Is(err, job.ErrTerminal) && b.provider.cancelStagedMember(v.Receipt.OperationID)
+	if err == nil || errors.Is(err, job.ErrTerminal) {
+		// A cancel right on a parent covers its children, and cancelling a
+		// group member cancels the group [JOB-Y9]. A descendant left
+		// uncancelled fails the cancel; asking again cancels the rest.
+		if cascadeErr := b.provider.cascadeCancel(v.Receipt.OperationID, b.scope); cascadeErr != nil {
+			b.provider.reportError(cascadeErr)
+			return api.CancellationResult{Outcome: api.CancellationOutcomeUnavailable}, nil
+		}
+	}
+	if staged {
+		// A staged member reads running until its group commits [JOB-Y5];
+		// its cancellation failed the open group.
+		return api.CancellationResult{Outcome: api.CancellationOutcomeRequested}, nil
+	}
 	if errors.Is(err, job.ErrTerminal) {
 		return api.CancellationResult{Outcome: api.CancellationOutcomeAlreadyTerminal}, nil
 	}

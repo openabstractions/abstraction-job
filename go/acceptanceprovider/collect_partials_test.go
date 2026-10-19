@@ -96,6 +96,8 @@ func TestCollectEndedPartialsKeepsMigratedWork(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// This fixture presents a migrated journal to a fresh index.
+	f.p.unindexJournal(path, &retained)
 	if err := f.p.indexJournal(path, &retained); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package acceptanceprovider
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,7 +25,7 @@ type checkingExecutor struct {
 	available *bool
 }
 
-func (e checkingExecutor) CheckAdmission(scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
+func (e checkingExecutor) CheckAdmission(_ context.Context, scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	*e.asked++

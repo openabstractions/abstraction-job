@@ -23,7 +23,7 @@ type canonicalBlockedChecker struct {
 	once             *sync.Once
 }
 
-func (e canonicalBlockedChecker) CheckAdmission(scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
+func (e canonicalBlockedChecker) CheckAdmission(_ context.Context, scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
 	if strings.HasPrefix(scope, nativeOwnershipProfile+":") {
 		e.once.Do(func() { close(e.entered) })
 		<-e.release

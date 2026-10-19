@@ -1,11 +1,13 @@
 package acceptanceprovider
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 const testExecutionPromise = "example.execution/recovery@1"
@@ -89,8 +91,22 @@ func TestExecutionGuaranteesPersistThroughLostReply(t *testing.T) {
 	if err := os.WriteFile(path, weakened, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenWithExecutor(root, "owner", e); err == nil {
-		t.Fatal("weakened operation opened")
+	// The start sets the journal of the weakened operation aside and holds
+	// its work, with no standing rule configured; the rest of the store opens.
+	captureLog(t)
+	journalPath := p.requestPath("alice", s.Identity)
+	reopened, err := OpenWithExecutor(root, "owner", e)
+	if err != nil {
+		t.Fatalf("weakened operation stopped the start: %v", err)
+	}
+	if _, err := os.Lstat(journalPath); !os.IsNotExist(err) {
+		t.Fatalf("journal of the weakened operation stayed: %v", err)
+	}
+	if _, err := reopened.executorStore(context.Background()).Claim(receipt.OperationID, "worker", time.Minute); !errors.Is(err, errStandingUnavailable) {
+		t.Fatalf("weakened operation claimable: %v", err)
+	}
+	if _, err := reopened.executorStore(context.Background()).Claim(plainReceipt.OperationID, "worker", time.Minute); err != nil {
+		t.Fatalf("other work refused: %v", err)
 	}
 	after, _ := os.ReadFile(path)
 	if string(after) != string(weakened) {
