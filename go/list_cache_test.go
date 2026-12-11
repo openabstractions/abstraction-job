@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,9 +18,9 @@ func countRecordReads(t *testing.T) *atomic.Int64 {
 	t.Helper()
 	var n atomic.Int64
 	prior := readRecord
-	readRecord = func(path string) ([]byte, error) {
+	readRecord = func(file io.Reader) ([]byte, error) {
 		n.Add(1)
-		return prior(path)
+		return prior(file)
 	}
 	t.Cleanup(func() { readRecord = prior })
 	return &n
@@ -41,9 +42,8 @@ func settle(t *testing.T, s *FileStore) {
 	}
 }
 
-// An idle store is listed by the job watcher every poll and by executor
-// sweeps through Orphans. After the first read, those Lists answer from the
-// records already decoded and open no record file; a write is read again.
+// Explicit reads and executor sweeps reuse settled decoded records. A
+// changed record again requires a body read.
 func TestIdleStoreListsWithoutRereadingRecords(t *testing.T) {
 	s, err := NewFileStore(t.TempDir())
 	if err != nil {
@@ -61,7 +61,7 @@ func TestIdleStoreListsWithoutRereadingRecords(t *testing.T) {
 	settle(t, s)
 	reads := countRecordReads(t)
 
-	// The production watcher, polling every 20 ms.
+	// The production watcher with a caller-requested quiet interval.
 	sub := WatchQuiet(s, "idle", 20*time.Millisecond)
 	defer sub.Close()
 	if got := len(sub.Records()); got != records {
@@ -92,6 +92,8 @@ func TestIdleStoreListsWithoutRereadingRecords(t *testing.T) {
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("idle polls read %d record files, want 0", got)
 	}
+	// The watch reads on every write; the counts below are List's own.
+	sub.Close()
 
 	// A caller's edit to a listed record stays its own.
 	all, err := s.List()
@@ -135,6 +137,141 @@ func TestIdleStoreListsWithoutRereadingRecords(t *testing.T) {
 	}
 	if len(again) != records-1 {
 		t.Fatalf("list after a removal has %d records, want %d", len(again), records-1)
+	}
+}
+
+func TestActiveJobWatchReadsOnlyTheChangedRecordBody(t *testing.T) {
+	s := openStore(t)
+	const retained = 32
+	var changed string
+	for range retained {
+		changed = submitOne(t, s)
+	}
+	settle(t, s)
+	prior := readRecord
+	targetRead := make(chan struct{}, 1)
+	var changedReads, unchangedReads atomic.Int64
+	var watching atomic.Bool
+	readRecord = func(file io.Reader) ([]byte, error) {
+		data, err := prior(file)
+		if watching.Load() {
+			if filepath.Base(file.(*os.File).Name()) == changed+".json" {
+				changedReads.Add(1)
+				select {
+				case targetRead <- struct{}{}:
+				default:
+				}
+			} else {
+				unchangedReads.Add(1)
+			}
+		}
+		return data, err
+	}
+	t.Cleanup(func() { readRecord = prior })
+	changes := requireNativeJobChanges(t, s)
+	sub := Watch(s, "test").(*changeWatch)
+	defer sub.Close()
+	if records := sub.Records(); len(records) != retained {
+		t.Fatalf("cached roster has %d records, want %d", len(records), retained)
+	}
+	watching.Store(true)
+	if _, err := s.SetIntent(changed, WantPause, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	awaitJobChange(t, changes)
+	select {
+	case <-targetRead:
+	case <-t.Context().Done():
+		t.Fatal("the active watcher did not read the changed record")
+	}
+	sub.posting.Lock()
+	visible := sub.Records()
+	sub.posting.Unlock()
+	seen := false
+	for _, record := range visible {
+		seen = seen || record.ID == changed && record.Wants() == WantPause
+	}
+	if !seen {
+		t.Fatal("the active watcher kept the old cancellation intent")
+	}
+	if _, err := s.List(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sub.Close()
+	if changedReads.Load() == 0 || unchangedReads.Load() != 0 {
+		t.Fatalf("read %d changed and %d unchanged bodies; unchanged files need only metadata", changedReads.Load(), unchangedReads.Load())
+	}
+}
+
+func TestOlderSameGenerationListCannotEvictNewerRows(t *testing.T) {
+	s := openStore(t)
+	submitOne(t, s)
+	settle(t, s)
+	prior := readRecord
+	var reads atomic.Int64
+	entered, release := make(chan struct{}), make(chan struct{})
+	readRecord = func(file io.Reader) ([]byte, error) {
+		data, err := prior(file)
+		if reads.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		}
+		return data, err
+	}
+	t.Cleanup(func() { readRecord = prior })
+	list := func(want int) error {
+		records, err := s.List()
+		if err != nil || len(records) != want {
+			return fmt.Errorf("List got %d records, want %d: %v", len(records), want, err)
+		}
+		return nil
+	}
+	old := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		old <- list(1)
+	}()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+	}()
+	select {
+	case <-entered:
+	case <-t.Context().Done():
+		t.Fatal("the older List did not enter its record read")
+	}
+	second := submitOne(t, s)
+	oldTime := time.Now().Add(-time.Minute)
+	path := filepath.Join(s.Root(), "jobs", second+".json")
+	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := list(2); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case err := <-old:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-t.Context().Done():
+		t.Fatal("the older List did not return")
+	}
+	before := reads.Load()
+	if err := list(2); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.Load() - before; got != 0 {
+		t.Fatalf("the older List evicted or replaced the newer cache: %d body reads", got)
 	}
 }
 

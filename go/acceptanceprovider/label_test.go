@@ -91,7 +91,7 @@ func TestCallerLabelIsStoredOnceOutsideEquality(t *testing.T) {
 func TestInvalidLabelJournalsNothing(t *testing.T) {
 	p := openTest(t, t.TempDir())
 	c := p.Bind("alice")
-	for _, label := range []string{"line\nbreak", "nul\x00", "del\x7f", "line separator", "paragraph separator", strings.Repeat("x", api.MaxLabelBytes+1), "bad\xff"} {
+	for _, label := range []string{"line\nbreak", "nul\x00", "del\x7f", "line separator", "paragraph separator", strings.Repeat("x", MaxLabelBytes+1), "bad\xff"} {
 		s := submission(p, "invalid-label")
 		s.Label = label
 		v, err := c.Submit(s)
@@ -104,7 +104,7 @@ func TestInvalidLabelJournalsNothing(t *testing.T) {
 	}
 	// Nothing was sealed: the same identity with a valid label is accepted.
 	s := submission(p, "invalid-label")
-	s.Label = strings.Repeat("x", api.MaxLabelBytes)
+	s.Label = strings.Repeat("x", MaxLabelBytes)
 	accept(t, c, s)
 	if label, _ := labelOf(t, p, "alice", s.Identity); label != s.Label {
 		t.Fatalf("label %q", label)

@@ -34,13 +34,13 @@ type subjectCheckingExecutor struct {
 	peer *identity.Peer
 }
 
-func (e *subjectCheckingExecutor) CheckSubjectAdmission(binding Binding, _ string, _ []byte, _ []string) (api.AcceptanceOutcome, string) {
+func (e *subjectCheckingExecutor) CheckSubjectAdmission(_ context.Context, binding Binding, _ string, _ []byte, _ []string) (api.AcceptanceOutcome, string) {
 	if binding.Subject != nil {
 		copy := *binding.Subject
 		e.seen = &copy
 	}
 	e.peer = binding.Peer
-	return e.CheckAdmission(binding.Scope, "", nil, nil)
+	return e.CheckAdmission(context.Background(), binding.Scope, "", nil, nil)
 }
 
 func testBinding(t *testing.T) Binding {

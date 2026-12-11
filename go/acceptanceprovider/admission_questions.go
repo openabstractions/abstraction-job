@@ -2,6 +2,7 @@ package acceptanceprovider
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"strings"
 	"unicode"
@@ -24,8 +25,9 @@ import (
 // question. A caller without acceptance.submit learns only what Request would
 // already tell it. It applies no credential and has no effect on the job
 // store; the provider journals, accepts and seals nothing for the refusal.
+// ctx is the Submit call's context, ending at the caller's deadline.
 type QuestionAdmissionChecker interface {
-	AdmissionQuestions(binding Binding, kind string, spec []byte, required []string) []string
+	AdmissionQuestions(ctx context.Context, binding Binding, kind string, spec []byte, required []string) []string
 }
 
 const (
@@ -79,7 +81,7 @@ func (b *bound) nameAdmissionQuestions(reason string, s api.Submission) string {
 	if _, err := p.acceptedGuarantees(s.RequiredGuarantees); err != nil {
 		return reason
 	}
-	ids := checker.AdmissionQuestions(b.binding, s.Kind, bytes.Clone(s.Spec), executorGuarantees(s.RequiredGuarantees))
+	ids := checker.AdmissionQuestions(b.callContext(), b.binding, s.Kind, bytes.Clone(s.Spec), executorGuarantees(s.RequiredGuarantees))
 	var named []string
 	for _, w := range strings.Fields(reason) {
 		if id, ok := strings.CutPrefix(w, questionPendingWord); ok {

@@ -1,10 +1,12 @@
 package job
 
 import (
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
 )
 
 // The SMB redirector keeps a closed file's server handle open and hands it to
@@ -16,22 +18,35 @@ import (
 // access.
 var lastOpenWasRW sync.Map
 
-func readFile(path string) ([]byte, error) {
+// openRecord opens a job record with delete sharing, so a writer's replace
+// never waits for this read and the read keeps the previous record.
+func openRecord(path string) (*os.File, error) {
 	was, _ := lastOpenWasRW.LoadOrStore(path, false)
 	lastOpenWasRW.Store(path, !was.(bool))
+	if was.(bool) {
+		return openRecordEntry(path, false)
+	}
+	f, err := openRecordEntry(path, true)
+	if err != nil {
+		f, err = openRecordEntry(path, false)
+	}
+	return f, err
+}
+
+// openRecordEntry follows a link at the record's name only inside the
+// record's folder.
+func openRecordEntry(path string, write bool) (*os.File, error) {
+	f, err := recordfile.OpenEntry(path, write)
+	if !errors.Is(err, recordfile.ErrLink) {
+		return f, err
+	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	name := filepath.Base(path)
-	f, err := root.OpenFile(name, os.O_RDWR, 0)
-	if was.(bool) || err != nil {
-		f, err = root.Open(name)
+	if write {
+		return root.OpenFile(filepath.Base(path), os.O_RDWR, 0)
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(f)
+	return root.Open(filepath.Base(path))
 }

@@ -6,6 +6,7 @@ import (
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	job "github.com/openabstractions/abstraction-job/go"
@@ -96,6 +97,21 @@ type standingState struct {
 	stopped bool
 	// interval replaces standingInterval when positive; tests shorten it.
 	interval time.Duration
+	// work wakes a clock that sleeps because every known operation ended.
+	work chan struct{}
+	// passes counts the clock's passes; tests read it.
+	passes atomic.Int64
+}
+
+// wakeClock tells a sleeping standing clock that an operation arrived.
+func (s *standingState) wakeClock() {
+	s.mu.Lock()
+	work := s.work
+	s.mu.Unlock()
+	select {
+	case work <- struct{}{}:
+	default:
+	}
 }
 
 // SetStanding configures the decision every accepted operation is decided
@@ -156,8 +172,14 @@ func standingFailure(record *job.Record) *api.WorkFailure {
 // clock, and a composition runs it through RecheckSoon on each committed
 // rights change (abstraction-rights RIGHTS-R23).
 func (p *Provider) Recheck(ctx context.Context) {
+	p.recheck(ctx)
+}
+
+// recheck is Recheck and reports whether an operation it knows may still be
+// unfinished.
+func (p *Provider) recheck(ctx context.Context) (live bool) {
 	if p.standing.decide == nil {
-		return
+		return false
 	}
 	p.subjectsMu.RLock()
 	ids := make([]string, 0, len(p.subjects))
@@ -169,7 +191,7 @@ func (p *Provider) Recheck(ctx context.Context) {
 	p.subjectsMu.RUnlock()
 	for _, id := range ids {
 		if ctx.Err() != nil {
-			return
+			return true
 		}
 		p.standing.mu.Lock()
 		ended := p.standing.ended[id]
@@ -179,6 +201,7 @@ func (p *Provider) Recheck(ctx context.Context) {
 		}
 		record, err := p.store.Load(id)
 		if err != nil {
+			live = true
 			continue
 		}
 		if record.State.Terminal() {
@@ -190,12 +213,14 @@ func (p *Provider) Recheck(ctx context.Context) {
 			p.standing.mu.Unlock()
 			continue
 		}
+		live = true
 		refusal, err := p.standingOf(withStandingCall(ctx, StandingRecheck), id)
 		if err != nil || refusal == "" {
 			continue
 		}
 		p.endRefused(record, refusal)
 	}
+	return live
 }
 
 // RecheckSoon runs Recheck on its own goroutine and returns at once, so a
@@ -255,12 +280,17 @@ func (p *Provider) endRefused(record *job.Record, refusal string) {
 	}
 }
 
-// standingClock runs Recheck every standingInterval until ctx ends.
+// standingClock runs Recheck every standingInterval until ctx ends. Once
+// every known operation has ended it sleeps until another one arrives.
 func (p *Provider) standingClock(ctx context.Context) {
 	every := p.standing.interval
 	if every <= 0 {
 		every = standingInterval
 	}
+	work := make(chan struct{}, 1)
+	p.standing.mu.Lock()
+	p.standing.work = work
+	p.standing.mu.Unlock()
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -268,8 +298,18 @@ func (p *Provider) standingClock(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.Recheck(ctx)
 		}
+		p.standing.passes.Add(1)
+		if p.recheck(ctx) {
+			continue
+		}
+		ticker.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-work:
+		}
+		ticker.Reset(every)
 	}
 }
 
@@ -282,23 +322,12 @@ type standingStore struct {
 	ctx context.Context
 }
 
-// standingScratchStore keeps a local store's scratch area visible through
-// the wrapper.
-type standingScratchStore struct {
-	standingStore
-	job.Scratch
-}
-
 func (p *Provider) executorStore(ctx context.Context) job.Store {
+	// Dependencies gate every claim the executor makes [JOB-Y3].
 	if p.standing.decide == nil {
-		return p.store
+		return treeStore{Store: p.store, p: p}
 	}
-	s := standingStore{Store: p.store, p: p, ctx: ctx}
-	var store job.Store = p.store
-	if scratch, ok := store.(job.Scratch); ok {
-		return standingScratchStore{standingStore: s, Scratch: scratch}
-	}
-	return s
+	return treeStore{Store: standingStore{Store: p.store, p: p, ctx: ctx}, p: p}
 }
 
 // Claim decides before a start or a resume: a refusal claims the work only

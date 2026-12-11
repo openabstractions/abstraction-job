@@ -33,16 +33,23 @@ type inventoryState struct {
 }
 type inventorySession struct {
 	scope, token string
-	// account marks an account-wide operator listing (JOB-A13).
-	account   bool
-	dir       *os.File
-	sequence  uint64
-	lastInput string
-	lastLimit int64
-	replay    []byte
-	pending   *api.OperationSnapshot
-	expires   time.Time
-	timer     *time.Timer
+	// account marks an account-wide operator listing (JOB-A13), and units
+	// its listing of units (JOB-Y10).
+	account bool
+	units   bool
+	// listing names a kind's listing of units, such as
+	// abstraction.download/operator@1, so its cursor continues no other.
+	listing string
+	// pendingHead is the head of a unit the last page had no budget for.
+	pendingHead string
+	dir         *os.File
+	sequence    uint64
+	lastInput   string
+	lastLimit   int64
+	replay      []byte
+	pending     *api.OperationSnapshot
+	expires     time.Time
+	timer       *time.Timer
 }
 
 // CloseInventory closes enumeration handles and caches. It is idempotent and
@@ -102,7 +109,7 @@ func (b *bound) ListWork(cursor string, limit int64) (api.InventoryPage, error) 
 }
 
 // listWork enumerates the caller's own scope, or every scope when account is
-// true. A session and its cursors belong to one caller and one of the two
+// true. A session and its cursors belong to one caller and one of the
 // listings.
 func (b *bound) listWork(cursor string, limit int64, account bool) (api.InventoryPage, error) {
 	if b.scope == "" {
@@ -112,75 +119,23 @@ func (b *bound) listWork(cursor string, limit int64, account bool) (api.Inventor
 		return inventoryRefusal(api.InventoryOutcomeInvalid), nil
 	}
 	p := b.provider
-	sessionScope := b.scope
-	if p.canonicalSubjects && b.binding.Subject != nil && b.binding.Origin == "local" {
-		canonical, err := canonicalSubjectScope(b.binding)
-		if err != nil {
-			return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
-		}
-		// Include the exact path fallback: a cached page may contain an old
-		// subject-less occurrence only this executable can still establish.
-		sessionScope = "native-inventory@1:" + canonical + ":" + b.binding.Scope
+	sessionScope, ok := b.inventorySessionScope()
+	if !ok {
+		return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
 	}
 	p.inventory.mu.Lock()
 	defer p.inventory.mu.Unlock()
-	if p.inventory.closed {
-		return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
+	s, replay, refused := p.inventorySessionFor(cursor, sessionScope, account, false, limit)
+	if refused != 0 {
+		return inventoryRefusal(refused), nil
 	}
-	var s *inventorySession
-	if cursor == "" {
-		if len(p.inventory.sessions) >= inventorySessions {
-			return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
-		}
-		var key [16]byte
-		if _, err := rand.Read(key[:]); err != nil {
-			return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
-		}
-		dir, err := os.Open(p.requests())
-		if err != nil {
-			return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
-		}
-		s = &inventorySession{scope: sessionScope, account: account, token: hex.EncodeToString(key[:]), dir: dir, expires: time.Now().Add(inventoryIdle)}
-		if p.inventory.sessions == nil {
-			p.inventory.sessions = map[string]*inventorySession{}
-		}
-		p.inventory.sessions[s.token] = s
-		s.timer = time.AfterFunc(inventoryIdle, func() { p.expireInventory(s.token, s) })
-	} else {
-		envelope, ok := (cursorcodec.Codec{Separator: ":"}).Parse(cursor)
-		token, word := envelope.Epoch, envelope.Payload
-		n, err := strconv.ParseUint(word, 10, 64)
-		s = p.inventory.sessions[token]
-		if !ok || err != nil || strconv.FormatUint(n, 10) != word || s == nil || s.scope != sessionScope || s.account != account {
-			return inventoryRefusal(api.InventoryOutcomeGap), nil
-		}
-		if time.Now().After(s.expires) {
-			if s.dir != nil {
-				_ = s.dir.Close()
-			}
-			s.timer.Stop()
-			delete(p.inventory.sessions, token)
-			return inventoryRefusal(api.InventoryOutcomeGap), nil
-		}
-		if cursor == s.lastInput && len(s.replay) > 0 {
-			if limit != s.lastLimit {
-				return inventoryRefusal(api.InventoryOutcomeInvalid), nil
-			}
-			s.expires = time.Now().Add(inventoryIdle)
-			var page api.InventoryPage
-			_ = json.Unmarshal(s.replay, &page)
-			return page, nil
-		}
-		if n != s.sequence || s.dir == nil {
-			return inventoryRefusal(api.InventoryOutcomeGap), nil
-		}
+	if replay != nil {
+		var page api.InventoryPage
+		_ = json.Unmarshal(replay, &page)
+		return page, nil
 	}
 	fail := func() (api.InventoryPage, error) {
-		if s.dir != nil {
-			_ = s.dir.Close()
-		}
-		s.timer.Stop()
-		delete(p.inventory.sessions, s.token)
+		p.inventoryDrop(s)
 		return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
 	}
 	page := api.InventoryPage{Outcome: api.InventoryOutcomePage, Snapshots: []api.OperationSnapshot{}}
@@ -234,7 +189,7 @@ func (b *bound) listWork(cursor string, limit int64, account bool) (api.Inventor
 			if record.ID != j.Receipt.OperationID {
 				return fail()
 			}
-			snapshot = operationSnapshot(j, record, p.executor, j.ResultLost)
+			snapshot = operationSnapshot(j, p.view(record), p.executor, j.ResultLost)
 			if snapshot.Failure != nil && len(snapshot.Failure.Message) > 4096 {
 				failure := *snapshot.Failure
 				failure.Message = "operation failure diagnostic exceeds inventory limit"
@@ -252,27 +207,124 @@ func (b *bound) listWork(cursor string, limit int64, account bool) (api.Inventor
 		used += len(encoded)
 		page.Snapshots = append(page.Snapshots, *snapshot)
 	}
+	page.Next = p.inventoryAdvance(s, page.Complete)
+	p.inventoryKeep(s, cursor, limit, page.Complete, page)
+	// Return an independent value; direct callers cannot modify the replay cache.
+	return page, nil
+}
+
+// inventorySessionScope is the session owner a cursor binds: the caller's
+// scope, or its canonical subject for a local subject binding.
+func (b *bound) inventorySessionScope() (string, bool) {
+	if b.provider.canonicalSubjects && b.binding.Subject != nil && b.binding.Origin == "local" {
+		canonical, err := canonicalSubjectScope(b.binding)
+		if err != nil {
+			return "", false
+		}
+		// Include the exact path fallback: a cached page may contain an old
+		// subject-less occurrence only this executable can still establish.
+		return "native-inventory@1:" + canonical + ":" + b.binding.Scope, true
+	}
+	return b.scope, true
+}
+
+// inventorySessionFor opens a session for the empty cursor, or resumes the
+// session a cursor names when it belongs to this caller and this listing. The
+// caller holds p.inventory.mu. replay is the cached page of a repeated latest
+// cursor; a nonzero refusal ends the call.
+func (p *Provider) inventorySessionFor(cursor, scope string, account, units bool, limit int64) (*inventorySession, []byte, api.InventoryOutcome) {
+	return p.listingSessionFor(cursor, scope, account, units, "", limit)
+}
+
+// listingSessionFor is inventorySessionFor for one named listing.
+func (p *Provider) listingSessionFor(cursor, scope string, account, units bool, listing string, limit int64) (*inventorySession, []byte, api.InventoryOutcome) {
+	if p.inventory.closed {
+		return nil, nil, api.InventoryOutcomeUnavailable
+	}
+	if cursor == "" {
+		if len(p.inventory.sessions) >= inventorySessions {
+			return nil, nil, api.InventoryOutcomeUnavailable
+		}
+		var key [16]byte
+		if _, err := rand.Read(key[:]); err != nil {
+			return nil, nil, api.InventoryOutcomeUnavailable
+		}
+		dir, err := os.Open(p.requests())
+		if err != nil {
+			return nil, nil, api.InventoryOutcomeUnavailable
+		}
+		s := &inventorySession{scope: scope, account: account, units: units, listing: listing, token: hex.EncodeToString(key[:]), dir: dir, expires: time.Now().Add(inventoryIdle)}
+		if p.inventory.sessions == nil {
+			p.inventory.sessions = map[string]*inventorySession{}
+		}
+		p.inventory.sessions[s.token] = s
+		s.timer = time.AfterFunc(inventoryIdle, func() { p.expireInventory(s.token, s) })
+		return s, nil, 0
+	}
+	envelope, ok := (cursorcodec.Codec{Separator: ":"}).Parse(cursor)
+	token, word := envelope.Epoch, envelope.Payload
+	n, err := strconv.ParseUint(word, 10, 64)
+	s := p.inventory.sessions[token]
+	if !ok || err != nil || strconv.FormatUint(n, 10) != word || s == nil || s.scope != scope || s.account != account || s.units != units || s.listing != listing {
+		return nil, nil, api.InventoryOutcomeGap
+	}
+	if time.Now().After(s.expires) {
+		if s.dir != nil {
+			_ = s.dir.Close()
+		}
+		s.timer.Stop()
+		delete(p.inventory.sessions, token)
+		return nil, nil, api.InventoryOutcomeGap
+	}
+	if cursor == s.lastInput && len(s.replay) > 0 {
+		if limit != s.lastLimit {
+			return nil, nil, api.InventoryOutcomeInvalid
+		}
+		s.expires = time.Now().Add(inventoryIdle)
+		return s, s.replay, 0
+	}
+	if n != s.sequence || s.dir == nil {
+		return nil, nil, api.InventoryOutcomeGap
+	}
+	return s, nil, 0
+}
+
+// inventoryDrop ends a session whose page failed. The caller holds
+// p.inventory.mu.
+func (p *Provider) inventoryDrop(s *inventorySession) {
+	if s.dir != nil {
+		_ = s.dir.Close()
+	}
+	s.timer.Stop()
+	delete(p.inventory.sessions, s.token)
+}
+
+// inventoryAdvance moves a session past the page just read and returns the
+// next cursor, empty when the page is complete.
+func (p *Provider) inventoryAdvance(s *inventorySession, complete bool) string {
 	s.sequence++
-	if page.Complete {
+	if complete {
 		_ = s.dir.Close()
 		s.dir = nil
-	} else {
-		page.Next = (cursorcodec.Codec{Separator: ":"}).Encode(cursorcodec.Envelope{Epoch: s.token, Payload: strconv.FormatUint(s.sequence, 10)})
+		return ""
 	}
-	// An initial page has no replayable input token: retrying the empty cursor
-	// starts a new enumeration. Release its completed session immediately.
-	// Completed continuation pages still retain their lost-reply replay cache.
-	if page.Complete && cursor == "" {
+	return (cursorcodec.Codec{Separator: ":"}).Encode(cursorcodec.Envelope{Epoch: s.token, Payload: strconv.FormatUint(s.sequence, 10)})
+}
+
+// inventoryKeep caches a page for a lost reply. An initial page has no
+// replayable input token: retrying the empty cursor starts a new
+// enumeration, so its completed session is released immediately. Completed
+// continuation pages still retain their lost-reply replay cache.
+func (p *Provider) inventoryKeep(s *inventorySession, cursor string, limit int64, complete bool, page any) {
+	if complete && cursor == "" {
 		s.timer.Stop()
 		delete(p.inventory.sessions, s.token)
-		return page, nil
+		return
 	}
 	s.lastInput = cursor
 	s.lastLimit = limit
 	s.expires = time.Now().Add(inventoryIdle)
 	s.replay, _ = json.Marshal(page)
-	// Return an independent value; direct callers cannot modify the replay cache.
-	return page, nil
 }
 func inventoryRead(path string, remaining *int64) ([]byte, error) {
 	if err := regularFile(path); err != nil {

@@ -29,6 +29,10 @@ type tmpFile struct {
 type tmpCollectionCandidate struct {
 	journal *journal
 	files   []tmpFile
+	// unmarked names a visible complete result that carries no ResultLinked
+	// mark. A name LinkResult made before the mark existed shows as another
+	// link, and the pass records the mark for it.
+	unmarked string
 }
 
 // tmpCandidate reads retained admission and terminal state, never directory
@@ -74,7 +78,10 @@ func (p *Provider) tmpCandidate(id string, now time.Time, maxRetention time.Dura
 		return candidate, err
 	}
 	candidate.journal = j
-	if record.State == job.StateComplete && !j.ResultLost && !partialsOnly {
+	// Only a result LinkResult once gave another name is collected: its
+	// caller received it. A result never linked, such as a finished member of
+	// an open group or one a caller has yet to fetch, stays.
+	if record.State == job.StateComplete && j.ResultLinked && !j.ResultLost && !partialsOnly {
 		retention := p.resultRetention()
 		if retention <= 0 || retention > int64((1<<63-1)/time.Millisecond) {
 			return candidate, errors.New("acceptance: result retention unavailable")
@@ -82,6 +89,11 @@ func (p *Provider) tmpCandidate(id string, now time.Time, maxRetention time.Dura
 		if !now.Before(record.UpdatedAt.Add(time.Duration(retention) * time.Millisecond).Add(maxRetention)) {
 			candidate.files = append(candidate.files, tmpFile{name: result, result: true})
 		}
+	}
+	// A finished member of an open group reads as running and is never
+	// marked here.
+	if record.State == job.StateComplete && !j.ResultLinked && !j.ResultLost && !partialsOnly && p.view(record).State == job.StateComplete {
+		candidate.unmarked = result
 	}
 	if (record.State == job.StateFailed || record.State == job.StateCancelled) && !now.Before(record.UpdatedAt.Add(maxRetention)) {
 		candidate.files = append(candidate.files, tmpFile{name: partial})
@@ -130,10 +142,26 @@ func (p *Provider) collectTmp(ctx context.Context, now time.Time, maxRetention t
 		// ReadResult or LinkResult is re-observed before deciding collection.
 		p.resultMu.Lock()
 		candidate, err := p.tmpCandidate(id, now, maxRetention, partialsOnly)
+		if err == nil && candidate.unmarked != "" {
+			// Only the mark is written here; a later pass collects the result
+			// once its other name is gone and its time has passed. A count
+			// that cannot be read, or a mark that cannot be written, leaves
+			// the result unmarked and kept, and is no problem of the pass.
+			if links, observeErr := p.tmpLinks(ctx, candidate.unmarked); observeErr == nil && links > 1 {
+				//unchecked: an unwritten mark keeps the result, which a later pass marks again
+				_ = p.recordResultLinked(candidate.journal.Scope, candidate.journal.Identity)
+			}
+		}
 		if err == nil {
 			for _, file := range candidate.files {
 				var changed bool
 				changed, err = p.removeTmp(ctx, file.name)
+				// A delivered result's other name is its ordinary state; a
+				// partial with another name stays and is reported.
+				if file.result && errors.Is(err, errTmpAliased) {
+					err = nil
+					continue
+				}
 				if err != nil {
 					break
 				}
@@ -160,38 +188,72 @@ func (p *Provider) collectTmp(ctx context.Context, now time.Time, maxRetention t
 // the unknown-count negative fixture. Unknown and aliased files are kept.
 var tmpLinkCount = func(id fileid.FileID) int { return id.Links() }
 
+// errTmpAliased reports a file kept because it has another name. For a
+// result the pass keeps it without a problem and records no loss.
+var errTmpAliased = errors.New("temporary allocation has another name")
+
 func (p *Provider) removeTmp(ctx context.Context, name string) (bool, error) {
-	if !filepath.IsLocal(name) || strings.Contains(name, `\`) || strings.HasSuffix(name, ".part") {
-		return false, errors.New("temporary name is not a local allocation")
-	}
-	parts := strings.Split(name, "/")
-	if len(parts) != 2 || (parts[0] != "work" && parts[0] != "results") || parts[1] == "" {
-		return false, errors.New("temporary name is outside the owned allocation")
-	}
-	area, err := os.OpenRoot(p.root)
-	if err != nil {
+	area, links, err := p.observeTmp(ctx, name)
+	if err != nil || area == nil {
 		return false, err
 	}
 	defer area.Close()
-	info, err := area.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return false, errors.New("temporary allocation is not a regular file")
-	}
-	h, err := fileid.Open(ctx, fileid.Self, filepath.Join(p.root, name), fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil {
-		return false, err
-	}
-	held, statErr := h.File().Stat()
-	links := tmpLinkCount(h.FileID())
-	closeErr := h.Close()
-	if statErr != nil || closeErr != nil || !os.SameFile(info, held) || links != 1 {
-		return false, errors.New("temporary allocation is changed, aliased or has unknown link count")
+	// Another name, such as a staged model file, keeps the file. That is
+	// the ordinary state of a delivered result.
+	if links > 1 {
+		return false, errTmpAliased
 	}
 	if err := area.Remove(name); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// tmpLinks reports how many names an owned allocation has, zero when it is
+// absent. It changes nothing.
+func (p *Provider) tmpLinks(ctx context.Context, name string) (int, error) {
+	area, links, err := p.observeTmp(ctx, name)
+	if area != nil {
+		area.Close()
+	}
+	return links, err
+}
+
+// observeTmp checks that name is an owned allocation reached through no link
+// and reads its link count, holding the root it observed through. An absent
+// file returns a nil root and no error; an unknown count is an error.
+func (p *Provider) observeTmp(ctx context.Context, name string) (*os.Root, int, error) {
+	if !filepath.IsLocal(name) || strings.Contains(name, `\`) || strings.HasSuffix(name, ".part") {
+		return nil, 0, errors.New("temporary name is not a local allocation")
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) != 2 || (parts[0] != "work" && parts[0] != "results") || parts[1] == "" {
+		return nil, 0, errors.New("temporary name is outside the owned allocation")
+	}
+	area, err := os.OpenRoot(p.root)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := area.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		area.Close()
+		return nil, 0, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		area.Close()
+		return nil, 0, errors.New("temporary allocation is not a regular file")
+	}
+	h, err := fileid.Open(ctx, fileid.Self, filepath.Join(p.root, name), fileid.Options{Links: fileid.RefuseLinks})
+	if err != nil {
+		area.Close()
+		return nil, 0, err
+	}
+	held, statErr := h.File().Stat()
+	links := tmpLinkCount(h.FileID())
+	closeErr := h.Close()
+	if statErr != nil || closeErr != nil || !os.SameFile(info, held) || links < 1 {
+		area.Close()
+		return nil, 0, errors.New("temporary allocation is changed or has unknown link count")
+	}
+	return area, links, nil
 }

@@ -133,6 +133,11 @@ class CancellationOutcome(_StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class DependencyOn(_StrEnum):
+    COMPLETE = "complete"
+    TERMINAL = "terminal"
+
+
 class WorkState(_StrEnum):
     PENDING = "pending"
     RUNNING = "running"
@@ -160,6 +165,7 @@ class FailureCause(_StrEnum):
     TRANSPORT = "transport"
     RESULT_LOST = "result_lost"
     CREDENTIAL = "credential"
+    DEPENDENCY = "dependency"
 
 
 class ObservationOutcome(_StrEnum):
@@ -219,9 +225,29 @@ class InventoryOutcome(_StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class InventoryObservationOutcome(_StrEnum):
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    GAP = "gap"
+    FORBIDDEN = "forbidden"
+    UNAVAILABLE = "unavailable"
+    INVALID = "invalid"
+
+
 class OperatorCancellationOutcome(_StrEnum):
     REQUESTED = "requested"
     ALREADY_TERMINAL = "already_terminal"
+    UNKNOWN = "unknown"
+    FORBIDDEN = "forbidden"
+    INVALID = "invalid"
+    UNAVAILABLE = "unavailable"
+
+
+class OperatorIntentOutcome(_StrEnum):
+    REQUESTED = "requested"
+    ALREADY_TERMINAL = "already_terminal"
+    CANCEL_REQUESTED = "cancel_requested"
+    UNSUPPORTED = "unsupported"
     UNKNOWN = "unknown"
     FORBIDDEN = "forbidden"
     INVALID = "invalid"
@@ -235,6 +261,7 @@ class ServiceErrorCode(_StrEnum):
     UNKNOWN_SERVICE = "unknown_service"
     UNKNOWN_METHOD = "unknown_method"
     WRONG_MODE = "wrong_mode"
+    INTERNAL = "internal"
     FORBIDDEN = "forbidden"
 
 
@@ -275,6 +302,16 @@ class Submission:
     spec: bytes = b""
     required_guarantees: list[str] = dataclasses.field(default_factory=list)
     label: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class SubmissionWithExtensions:
+    """A submission with the record extensions its kind declares settable at
+    submission, each value at most 1024 bytes encoded. Extensions are outside
+    equality and fixed at acceptance (JOB-A20)."""
+
+    submission: Submission = dataclasses.field(default_factory=Submission)
+    extensions: dict[str, bytes | str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -329,6 +366,48 @@ class CancellationResult:
     be obtained; the request may be repeated."""
 
     outcome: CancellationOutcome | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class SetMember:
+    """One submission of a set. Parent names the one operation this member is a
+    child of; each entry of after names an operation this member waits for. A
+    reference is an accepted operation id of the same caller scope, or member:N
+    for the set's Nth member, counted from one. On is complete, the default, or
+    terminal: with complete a failed or cancelled dependency fails this member
+    with cause dependency (JOB-Y3)."""
+
+    submission: Submission = dataclasses.field(default_factory=Submission)
+    parent: str = ""
+    after: list[str] = dataclasses.field(default_factory=list)
+    on: DependencyOn | None = None
+    extensions: dict[str, bytes | str] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(kw_only=True)
+class JobSet:
+    """Group true makes every member one group: members succeed or fail together,
+    and each member's output stays staged until every member is complete
+    (JOB-Y5). Label is the group's display text, 1 to 256 UTF-8 bytes after
+    trimming on one line; an empty label is absent, and an invalid one makes
+    SubmitSet invalid. It is stored once at acceptance and is outside replay
+    equality; a set without a group drops it (JOB-Y11)."""
+
+    members: list[SetMember] = dataclasses.field(default_factory=list)
+    group: bool = False
+    label: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class SetAcceptance:
+    """Accepted carries one receipt per member, in member order, and the group id
+    when the set formed a group; every other outcome carries no receipt and
+    admitted no member (JOB-Y2)."""
+
+    outcome: AcceptanceOutcome | None = None
+    receipts: list[Receipt] = dataclasses.field(default_factory=list)
+    reason: str = ""
+    group: str = ""
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -447,6 +526,31 @@ class WorkObservation:
 
 
 @dataclasses.dataclass(kw_only=True)
+class TreeNode:
+    """One operation of a tree. Parent is the parent's operation id, empty at the
+    root. Group is the operation's group id when it is a group member."""
+
+    snapshot: OperationSnapshot = dataclasses.field(default_factory=OperationSnapshot)
+    parent: str = ""
+    group: str = ""
+    depth: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class WorkTree:
+    """Observed carries the root first and its descendants depth first, at most 256
+    nodes; complete is false when the tree had more. Progress rolls the nodes
+    up: summed done and total when every node knows its total, or else complete
+    nodes counted against all nodes (JOB-Y7). Other outcomes carry no nodes and
+    zero progress."""
+
+    outcome: ObservationOutcome | None = None
+    progress: WorkProgress = dataclasses.field(default_factory=WorkProgress)
+    nodes: list[TreeNode] = dataclasses.field(default_factory=list)
+    complete: bool = False
+
+
+@dataclasses.dataclass(kw_only=True)
 class InventoryPage:
     """Caller-scoped accepted-operation observations without paths. Only page
     carries snapshots. A noncomplete page always has a next cursor, even when no
@@ -463,6 +567,18 @@ class InventoryPage:
 
 
 @dataclasses.dataclass(kw_only=True)
+class InventoryObservation:
+    """Signal-only inventory invalidation (JOB-N4). Changed and unchanged carry the
+    next cursor; an empty after answers changed at once with the current cursor.
+    Gap carries the supplied cursor; restart with an empty after. Forbidden,
+    unavailable and invalid carry an empty next. It carries no records: the
+    caller reads again through the inventory list it invalidates."""
+
+    outcome: InventoryObservationOutcome | None = None
+    next: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
 class OperatorCancellation:
     """Requested acknowledges cancellation intent recorded on the named operation,
     whichever scope accepted it; it is not stopped effects. Already_terminal
@@ -472,6 +588,58 @@ class OperatorCancellation:
     store could not be reached (JOB-A13)."""
 
     outcome: OperatorCancellationOutcome | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class OperatorIntent:
+    """Requested acknowledges intent recorded on every operation in reach whose
+    kind honours it, or intent already as asked; it is not stopped or moved
+    effects. Already_terminal: every operation in reach ended. Cancel_requested:
+    an operation in reach carries cancel intent, which is kept, and nothing was
+    recorded. Unsupported: no operation in reach has a kind that honours the
+    intent, and nothing was recorded. Unknown names no operation of this
+    provider. Invalid is a malformed operation id. Forbidden is an evaluated
+    refusal of the caller's rule. Unavailable records nothing because the
+    decision or the store could not be reached (JOB-A21)."""
+
+    outcome: OperatorIntentOutcome | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class WorkUnit:
+    """One unit of accepted work (JOB-Y10): an operation with no parent and no
+    group with its descendants, or the parentless members of one group with
+    theirs. Head is the root's operation id, or the group member with the lowest
+    operation id; CancelOperation on the head cancels the whole unit. Group is
+    true for a unit formed by a group. State, cancellation_requested, label,
+    waiting and failure are the root's; a group unit reads its state from the
+    group record, and its label from the set. Progress rolls up the unit's first
+    operations nodes, depth first, at most 256; complete is false when the unit
+    holds more. A unit names no subject, program, scope or provider path."""
+
+    head: str = ""
+    group: bool = False
+    state: WorkState | None = None
+    progress: WorkProgress = dataclasses.field(default_factory=WorkProgress)
+    operations: int = 0
+    complete: bool = False
+    cancellation_requested: bool = False
+    label: str = ""
+    waiting: str = ""
+    failure: WorkFailure | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class WorkUnitPage:
+    """Units of every caller scope, each once at its head, in ListAccountWork's
+    weak traversal order. Only page carries units. A noncomplete page always has
+    a next cursor; complete pages have empty next. Refusals carry no units,
+    empty next and complete=false (JOB-Y10)."""
+
+    outcome: InventoryOutcome | None = None
+    units: list[WorkUnit] = dataclasses.field(default_factory=list)
+    next: str = ""
+    complete: bool = False
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -492,6 +660,16 @@ class _RecoverableAcceptanceReconcileArguments:
 @dataclasses.dataclass(kw_only=True)
 class _RecoverableAcceptanceCancelWorkArguments:
     identity: RequestIdentity = dataclasses.field(default_factory=RequestIdentity)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _RecoverableAcceptanceSubmitSetArguments:
+    job_set: JobSet = dataclasses.field(default_factory=JobSet)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _RecoverableAcceptanceSubmitWithExtensionsArguments:
+    request: SubmissionWithExtensions = dataclasses.field(default_factory=SubmissionWithExtensions)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -520,9 +698,33 @@ class _OperationControlLinkResultArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _OperationControlChildrenArguments:
+    parent: RequestIdentity = dataclasses.field(default_factory=RequestIdentity)
+    cursor: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _OperationControlTreeArguments:
+    identity: RequestIdentity = dataclasses.field(default_factory=RequestIdentity)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _OperationControlFollowJobArguments:
+    identity: RequestIdentity = dataclasses.field(default_factory=RequestIdentity)
+    after: str = ""
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class _JobInventoryListWorkArguments:
     cursor: str = ""
     limit: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobInventoryObserveInventoryArguments:
+    after: str = ""
+    wait_ms: int = 0
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -537,11 +739,39 @@ class _JobOperatorCancelOperationArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _JobOperatorListAccountUnitsArguments:
+    cursor: str = ""
+    limit: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorReadAccountUnitArguments:
+    operation_id: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorPauseOperationArguments:
+    operation_id: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorResumeOperationArguments:
+    operation_id: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorObserveAccountInventoryArguments:
+    after: str = ""
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class _ServiceFrame:
     version: int = 0
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -580,6 +810,16 @@ class _RecoverableAcceptanceCancelWorkResult:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _RecoverableAcceptanceSubmitSetResult:
+    value: SetAcceptance = dataclasses.field(default_factory=SetAcceptance)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _RecoverableAcceptanceSubmitWithExtensionsResult:
+    value: AcceptanceResult = dataclasses.field(default_factory=AcceptanceResult)
+
+
+@dataclasses.dataclass(kw_only=True)
 class _OperationControlObserveWorkResult:
     value: ObservationResult = dataclasses.field(default_factory=ObservationResult)
 
@@ -600,8 +840,28 @@ class _OperationControlLinkResultResult:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _OperationControlChildrenResult:
+    value: InventoryPage = dataclasses.field(default_factory=InventoryPage)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _OperationControlTreeResult:
+    value: WorkTree = dataclasses.field(default_factory=WorkTree)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _OperationControlFollowJobResult:
+    value: WorkObservation = dataclasses.field(default_factory=WorkObservation)
+
+
+@dataclasses.dataclass(kw_only=True)
 class _JobInventoryListWorkResult:
     value: InventoryPage = dataclasses.field(default_factory=InventoryPage)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobInventoryObserveInventoryResult:
+    value: InventoryObservation = dataclasses.field(default_factory=InventoryObservation)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -612,6 +872,31 @@ class _JobOperatorListAccountWorkResult:
 @dataclasses.dataclass(kw_only=True)
 class _JobOperatorCancelOperationResult:
     value: OperatorCancellation = dataclasses.field(default_factory=OperatorCancellation)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorListAccountUnitsResult:
+    value: WorkUnitPage = dataclasses.field(default_factory=WorkUnitPage)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorReadAccountUnitResult:
+    value: WorkTree = dataclasses.field(default_factory=WorkTree)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorPauseOperationResult:
+    value: OperatorIntent = dataclasses.field(default_factory=OperatorIntent)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorResumeOperationResult:
+    value: OperatorIntent = dataclasses.field(default_factory=OperatorIntent)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _JobOperatorObserveAccountInventoryResult:
+    value: InventoryObservation = dataclasses.field(default_factory=InventoryObservation)
 
 
 def _write_request_identity(out, v, depth):
@@ -671,6 +956,36 @@ def _write_submission(out, v, depth):
         _esc(out, "label")
         out += b": "
         _esc(out, v.label)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_submission_with_extensions(out, v, depth):
+    if isinstance(v.extensions, dict):
+        _size = len(v.extensions)
+        if _size > 8: raise Refusal("bad_value", 0)
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            if isinstance(oa_element, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "submission")
+    out += b": "
+    _write_submission(out, v.submission, depth + 1)
+    if v.extensions:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "extensions")
+        out += b": "
+        _rawmap(out, v.extensions, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -777,6 +1092,148 @@ def _write_cancellation_result(out, v, depth):
     _esc(out, "outcome")
     out += b": "
     _esc(out, v.outcome)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_set_member(out, v, depth):
+    if isinstance(v.parent, str):
+        _size = len(v.parent.encode("utf-8", "surrogatepass"))
+        if _size != 0 and (_size < 1 or _size > 256): raise Refusal("bad_value", 0)
+    if isinstance(v.parent, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.parent): raise Refusal("bad_value", 0)
+    if isinstance(v.after, list):
+        _size = len(v.after)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.after, list):
+        for oa_element in v.after:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.after, list):
+        for oa_element in v.after:
+            if isinstance(oa_element, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise Refusal("bad_value", 0)
+    if isinstance(v.extensions, dict):
+        _size = len(v.extensions)
+        if _size > 8: raise Refusal("bad_value", 0)
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            if isinstance(oa_element, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise Refusal("bad_value", 0)
+    if v.on:
+        _closed_enum(DependencyOn, v.on)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "submission")
+    out += b": "
+    _write_submission(out, v.submission, depth + 1)
+    if v.parent:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "parent")
+        out += b": "
+        _esc(out, v.parent)
+    if v.after:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "after")
+        out += b": "
+        _strs(out, v.after, depth + 1)
+    if v.on:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "on")
+        out += b": "
+        _esc(out, v.on)
+    if v.extensions:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "extensions")
+        out += b": "
+        _rawmap(out, v.extensions, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_job_set(out, v, depth):
+    if isinstance(v.members, list):
+        _size = len(v.members)
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.label, str):
+        _size = len(v.label.encode("utf-8", "surrogatepass"))
+        if _size != 0 and (_size < 1 or _size > 256): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "members")
+    out += b": "
+    _write_list(out, v.members, depth + 1, _write_set_member)
+    if v.group:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "group")
+        out += b": "
+        out += b"true" if v.group else b"false"
+    if v.label:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "label")
+        out += b": "
+        _esc(out, v.label)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_set_acceptance(out, v, depth):
+    if isinstance(v.receipts, list):
+        _size = len(v.receipts)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.reason, str):
+        _size = len(v.reason.encode("utf-8", "surrogatepass"))
+        if _size > 4096: raise Refusal("bad_value", 0)
+    if isinstance(v.group, str):
+        _size = len(v.group.encode("utf-8", "surrogatepass"))
+        if _size != 0 and (_size < 1 or _size > 256): raise Refusal("bad_value", 0)
+    if isinstance(v.group, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.group): raise Refusal("bad_value", 0)
+    _closed_enum(AcceptanceOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "receipts")
+    out += b": "
+    _write_list(out, v.receipts, depth + 1, _write_receipt)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "reason")
+    out += b": "
+    _esc(out, v.reason)
+    if v.group:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "group")
+        out += b": "
+        _esc(out, v.group)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1027,6 +1484,81 @@ def _write_work_observation(out, v, depth):
     out += b"}"
 
 
+def _write_tree_node(out, v, depth):
+    if isinstance(v.parent, str):
+        _size = len(v.parent.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.parent, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.parent): raise Refusal("bad_value", 0)
+    if isinstance(v.group, str):
+        _size = len(v.group.encode("utf-8", "surrogatepass"))
+        if _size != 0 and (_size < 1 or _size > 256): raise Refusal("bad_value", 0)
+    if isinstance(v.group, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.group): raise Refusal("bad_value", 0)
+    if type(v.depth) is not int: raise Refusal("wrong_type", 0)
+    if v.depth < 0 or v.depth > 256: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "snapshot")
+    out += b": "
+    _write_operation_snapshot(out, v.snapshot, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "parent")
+    out += b": "
+    _esc(out, v.parent)
+    if v.group:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "group")
+        out += b": "
+        _esc(out, v.group)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "depth")
+    out += b": "
+    _num(out, v.depth)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_work_tree(out, v, depth):
+    if isinstance(v.nodes, list):
+        _size = len(v.nodes)
+        if _size > 256: raise Refusal("bad_value", 0)
+    _closed_enum(ObservationOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "progress")
+    out += b": "
+    _write_work_progress(out, v.progress, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "nodes")
+    out += b": "
+    _write_list(out, v.nodes, depth + 1, _write_tree_node)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "complete")
+    out += b": "
+    out += b"true" if v.complete else b"false"
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_inventory_page(out, v, depth):
     _closed_enum(InventoryOutcome, v.outcome)
     out += b"{"
@@ -1058,6 +1590,29 @@ def _write_inventory_page(out, v, depth):
     out += b"}"
 
 
+def _write_inventory_observation(out, v, depth):
+    if isinstance(v.next, str):
+        _size = len(v.next.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.next, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.next): raise Refusal("bad_value", 0)
+    _closed_enum(InventoryObservationOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "next")
+    out += b": "
+    _esc(out, v.next)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_operator_cancellation(out, v, depth):
     _closed_enum(OperatorCancellationOutcome, v.outcome)
     out += b"{"
@@ -1066,6 +1621,138 @@ def _write_operator_cancellation(out, v, depth):
     _esc(out, "outcome")
     out += b": "
     _esc(out, v.outcome)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_operator_intent(out, v, depth):
+    _closed_enum(OperatorIntentOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_work_unit(out, v, depth):
+    if isinstance(v.head, str):
+        _size = len(v.head.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.head, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.head): raise Refusal("bad_value", 0)
+    if type(v.operations) is not int: raise Refusal("wrong_type", 0)
+    if v.operations < 1 or v.operations > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.label, str):
+        _size = len(v.label.encode("utf-8", "surrogatepass"))
+        if _size != 0 and (_size < 1 or _size > 256): raise Refusal("bad_value", 0)
+    if isinstance(v.waiting, str):
+        _size = len(v.waiting.encode("utf-8", "surrogatepass"))
+        if _size > 64: raise Refusal("bad_value", 0)
+    _closed_enum(WorkState, v.state)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "head")
+    out += b": "
+    _esc(out, v.head)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "group")
+    out += b": "
+    out += b"true" if v.group else b"false"
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "state")
+    out += b": "
+    _esc(out, v.state)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "progress")
+    out += b": "
+    _write_work_progress(out, v.progress, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "operations")
+    out += b": "
+    _num(out, v.operations)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "complete")
+    out += b": "
+    out += b"true" if v.complete else b"false"
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "cancellation_requested")
+    out += b": "
+    out += b"true" if v.cancellation_requested else b"false"
+    if v.label:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "label")
+        out += b": "
+        _esc(out, v.label)
+    if v.waiting:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "waiting")
+        out += b": "
+        _esc(out, v.waiting)
+    if v.failure is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "failure")
+        out += b": "
+        _write_work_failure(out, v.failure, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_work_unit_page(out, v, depth):
+    if isinstance(v.units, list):
+        _size = len(v.units)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.next, str):
+        _size = len(v.next.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    _closed_enum(InventoryOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "units")
+    out += b": "
+    _write_list(out, v.units, depth + 1, _write_work_unit)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "next")
+    out += b": "
+    _esc(out, v.next)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "complete")
+    out += b": "
+    out += b"true" if v.complete else b"false"
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1107,6 +1794,30 @@ def _write_oa_recoverable_acceptance_cancel_work_arguments(out, v, depth):
     _esc(out, "identity")
     out += b": "
     _write_request_identity(out, v.identity, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_recoverable_acceptance_submit_set_arguments(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "job_set")
+    out += b": "
+    _write_job_set(out, v.job_set, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_recoverable_acceptance_submit_with_extensions_arguments(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "request")
+    out += b": "
+    _write_submission_with_extensions(out, v.request, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1196,6 +1907,70 @@ def _write_oa_operation_control_link_result_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_operation_control_children_arguments(out, v, depth):
+    if isinstance(v.cursor, str):
+        _size = len(v.cursor.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.cursor, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.cursor): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "parent")
+    out += b": "
+    _write_request_identity(out, v.parent, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "cursor")
+    out += b": "
+    _esc(out, v.cursor)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_operation_control_tree_arguments(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "identity")
+    out += b": "
+    _write_request_identity(out, v.identity, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_operation_control_follow_job_arguments(out, v, depth):
+    if isinstance(v.after, str):
+        _size = len(v.after.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.after, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "identity")
+    out += b": "
+    _write_request_identity(out, v.identity, depth + 1)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "after")
+    out += b": "
+    _esc(out, v.after)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_job_inventory_list_work_arguments(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -1209,6 +1984,30 @@ def _write_oa_job_inventory_list_work_arguments(out, v, depth):
     _esc(out, "limit")
     out += b": "
     _num(out, v.limit)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_inventory_observe_inventory_arguments(out, v, depth):
+    if isinstance(v.after, str):
+        _size = len(v.after.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.after, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "after")
+    out += b": "
+    _esc(out, v.after)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1244,7 +2043,102 @@ def _write_oa_job_operator_cancel_operation_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_job_operator_list_account_units_arguments(out, v, depth):
+    if isinstance(v.cursor, str):
+        _size = len(v.cursor.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "cursor")
+    out += b": "
+    _esc(out, v.cursor)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "limit")
+    out += b": "
+    _num(out, v.limit)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_read_account_unit_arguments(out, v, depth):
+    if isinstance(v.operation_id, str):
+        _size = len(v.operation_id.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.operation_id, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.operation_id): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "operation_id")
+    out += b": "
+    _esc(out, v.operation_id)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_pause_operation_arguments(out, v, depth):
+    if isinstance(v.operation_id, str):
+        _size = len(v.operation_id.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.operation_id, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.operation_id): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "operation_id")
+    out += b": "
+    _esc(out, v.operation_id)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_resume_operation_arguments(out, v, depth):
+    if isinstance(v.operation_id, str):
+        _size = len(v.operation_id.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.operation_id, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.operation_id): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "operation_id")
+    out += b": "
+    _esc(out, v.operation_id)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_observe_account_inventory_arguments(out, v, depth):
+    if isinstance(v.after, str):
+        _size = len(v.after.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.after, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "after")
+    out += b": "
+    _esc(out, v.after)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -1269,6 +2163,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1376,6 +2277,30 @@ def _write_oa_recoverable_acceptance_cancel_work_result(out, v, depth):
     out += b"}"
 
 
+def _write_oa_recoverable_acceptance_submit_set_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_set_acceptance(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_recoverable_acceptance_submit_with_extensions_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_acceptance_result(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_operation_control_observe_work_result(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -1424,6 +2349,42 @@ def _write_oa_operation_control_link_result_result(out, v, depth):
     out += b"}"
 
 
+def _write_oa_operation_control_children_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_inventory_page(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_operation_control_tree_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_work_tree(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_operation_control_follow_job_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_work_observation(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_job_inventory_list_work_result(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -1431,6 +2392,18 @@ def _write_oa_job_inventory_list_work_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_inventory_page(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_inventory_observe_inventory_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_inventory_observation(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1455,6 +2428,66 @@ def _write_oa_job_operator_cancel_operation_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_operator_cancellation(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_list_account_units_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_work_unit_page(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_read_account_unit_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_work_tree(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_pause_operation_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_operator_intent(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_resume_operation_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_operator_intent(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_job_operator_observe_account_inventory_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_inventory_observation(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1905,6 +2938,59 @@ def _read_submission(r):
     return v
 
 
+def _read_submission_with_extensions(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SubmissionWithExtensions()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "submission":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.submission = _read_submission(r)
+            elif key == "extensions":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.extensions = r.raw_map()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.extensions)
+    if _size > 8: raise r.refuse("bad_value")
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise r.refuse("bad_value")
+    return v
+
+
 def _read_receipt(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -2109,6 +3195,209 @@ def _read_cancellation_result(r):
         raise r.refuse("missing_field")
     try:
         v.outcome = CancellationOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_set_member(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SetMember()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "submission":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.submission = _read_submission(r)
+            elif key == "parent":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.parent = r.string()
+            elif key == "after":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.after = r.str_list()
+            elif key == "on":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.on = r.string()
+            elif key == "extensions":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.extensions = r.raw_map()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.parent.encode("utf-8", "surrogatepass"))
+    if _size != 0 and (_size < 1 or _size > 256): raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.parent): raise r.refuse("bad_value")
+    _size = len(v.after)
+    if _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.after, list):
+        for oa_element in v.after:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if isinstance(v.after, list):
+        for oa_element in v.after:
+            if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise r.refuse("bad_value")
+    _size = len(v.extensions)
+    if _size > 8: raise r.refuse("bad_value")
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if isinstance(v.extensions, dict):
+        for oa_element in v.extensions:
+            if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise r.refuse("bad_value")
+    if seen & 8:
+        try:
+            v.on = DependencyOn(v.on)
+        except ValueError:
+            raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_job_set(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = JobSet()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "members":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.members = _read_list(r, _read_set_member)
+            elif key == "group":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.group = r.boolean()
+            elif key == "label":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.label = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.members)
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    _size = len(v.label.encode("utf-8", "surrogatepass"))
+    if _size != 0 and (_size < 1 or _size > 256): raise r.refuse("bad_value")
+    return v
+
+
+def _read_set_acceptance(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = SetAcceptance()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "receipts":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.receipts = _read_list(r, _read_receipt)
+            elif key == "reason":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.reason = r.string()
+            elif key == "group":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.group = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.receipts)
+    if _size > 64: raise r.refuse("bad_value")
+    _size = len(v.reason.encode("utf-8", "surrogatepass"))
+    if _size > 4096: raise r.refuse("bad_value")
+    _size = len(v.group.encode("utf-8", "surrogatepass"))
+    if _size != 0 and (_size < 1 or _size > 256): raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.group): raise r.refuse("bad_value")
+    try:
+        v.outcome = AcceptanceOutcome(v.outcome)
     except ValueError:
         raise r.refuse("bad_enum") from None
     return v
@@ -2564,6 +3853,127 @@ def _read_work_observation(r):
     return v
 
 
+def _read_tree_node(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = TreeNode()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "snapshot":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.snapshot = _read_operation_snapshot(r)
+            elif key == "parent":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.parent = r.string()
+            elif key == "group":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.group = r.string()
+            elif key == "depth":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.depth = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 11 != 11:
+        raise r.refuse("missing_field")
+    _size = len(v.parent.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.parent): raise r.refuse("bad_value")
+    _size = len(v.group.encode("utf-8", "surrogatepass"))
+    if _size != 0 and (_size < 1 or _size > 256): raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.group): raise r.refuse("bad_value")
+    if v.depth < 0 or v.depth > 256: raise r.refuse("bad_value")
+    return v
+
+
+def _read_work_tree(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = WorkTree()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "progress":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.progress = _read_work_progress(r)
+            elif key == "nodes":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.nodes = _read_list(r, _read_tree_node)
+            elif key == "complete":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.complete = r.boolean()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 15 != 15:
+        raise r.refuse("missing_field")
+    _size = len(v.nodes)
+    if _size > 256: raise r.refuse("bad_value")
+    try:
+        v.outcome = ObservationOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_inventory_page(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -2622,6 +4032,57 @@ def _read_inventory_page(r):
     return v
 
 
+def _read_inventory_observation(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = InventoryObservation()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "next":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.next = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.next.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.next): raise r.refuse("bad_value")
+    try:
+        v.outcome = InventoryObservationOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_operator_cancellation(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -2660,6 +4121,207 @@ def _read_operator_cancellation(r):
         raise r.refuse("missing_field")
     try:
         v.outcome = OperatorCancellationOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_operator_intent(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = OperatorIntent()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    try:
+        v.outcome = OperatorIntentOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_work_unit(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = WorkUnit()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "head":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.head = r.string()
+            elif key == "group":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.group = r.boolean()
+            elif key == "state":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.state = r.string()
+            elif key == "progress":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.progress = _read_work_progress(r)
+            elif key == "operations":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.operations = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "complete":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.complete = r.boolean()
+            elif key == "cancellation_requested":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.cancellation_requested = r.boolean()
+            elif key == "label":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.label = r.string()
+            elif key == "waiting":
+                if seen & 256:
+                    raise r.refuse("duplicate_field")
+                seen |= 256
+                v.waiting = r.string()
+            elif key == "failure":
+                if seen & 512:
+                    raise r.refuse("duplicate_field")
+                seen |= 512
+                v.failure = _read_work_failure(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 127 != 127:
+        raise r.refuse("missing_field")
+    _size = len(v.head.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.head): raise r.refuse("bad_value")
+    if v.operations < 1 or v.operations > 256: raise r.refuse("bad_value")
+    _size = len(v.label.encode("utf-8", "surrogatepass"))
+    if _size != 0 and (_size < 1 or _size > 256): raise r.refuse("bad_value")
+    _size = len(v.waiting.encode("utf-8", "surrogatepass"))
+    if _size > 64: raise r.refuse("bad_value")
+    try:
+        v.state = WorkState(v.state)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_work_unit_page(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = WorkUnitPage()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "units":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.units = _read_list(r, _read_work_unit)
+            elif key == "next":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.next = r.string()
+            elif key == "complete":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.complete = r.boolean()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 15 != 15:
+        raise r.refuse("missing_field")
+    _size = len(v.units)
+    if _size > 64: raise r.refuse("bad_value")
+    _size = len(v.next.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    try:
+        v.outcome = InventoryOutcome(v.outcome)
     except ValueError:
         raise r.refuse("bad_enum") from None
     return v
@@ -2801,6 +4463,84 @@ def _read_oa_recoverable_acceptance_cancel_work_arguments(r):
                     raise r.refuse("duplicate_field")
                 seen |= 1
                 v.identity = _read_request_identity(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_recoverable_acceptance_submit_set_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _RecoverableAcceptanceSubmitSetArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "job_set":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.job_set = _read_job_set(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_recoverable_acceptance_submit_with_extensions_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _RecoverableAcceptanceSubmitWithExtensionsArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "request":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.request = _read_submission_with_extensions(r)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -3001,6 +4741,145 @@ def _read_oa_operation_control_link_result_arguments(r):
     return v
 
 
+def _read_oa_operation_control_children_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _OperationControlChildrenArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "parent":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.parent = _read_request_identity(r)
+            elif key == "cursor":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.cursor = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.cursor.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.cursor): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_operation_control_tree_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _OperationControlTreeArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "identity":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.identity = _read_request_identity(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_operation_control_follow_job_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _OperationControlFollowJobArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "identity":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.identity = _read_request_identity(r)
+            elif key == "after":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.after = r.string()
+            elif key == "wait_ms":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.after.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
+    return v
+
+
 def _read_oa_job_inventory_list_work_arguments(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -3042,6 +4921,54 @@ def _read_oa_job_inventory_list_work_arguments(r):
     r.depth -= 1
     if seen & 3 != 3:
         raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_job_inventory_observe_inventory_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobInventoryObserveInventoryArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "after":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.after = r.string()
+            elif key == "wait_ms":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.after.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
     return v
 
 
@@ -3128,6 +5055,226 @@ def _read_oa_job_operator_cancel_operation_arguments(r):
     return v
 
 
+def _read_oa_job_operator_list_account_units_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorListAccountUnitsArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "cursor":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.cursor = r.string()
+            elif key == "limit":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.limit = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.cursor.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_job_operator_read_account_unit_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorReadAccountUnitArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "operation_id":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.operation_id = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.operation_id.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.operation_id): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_job_operator_pause_operation_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorPauseOperationArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "operation_id":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.operation_id = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.operation_id.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.operation_id): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_job_operator_resume_operation_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorResumeOperationArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "operation_id":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.operation_id = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.operation_id.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.operation_id): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_job_operator_observe_account_inventory_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorObserveAccountInventoryArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "after":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.after = r.string()
+            elif key == "wait_ms":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.after.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
+    return v
+
+
 def _read_oa_service_frame(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -3167,6 +5314,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -3441,6 +5593,84 @@ def _read_oa_recoverable_acceptance_cancel_work_result(r):
     return v
 
 
+def _read_oa_recoverable_acceptance_submit_set_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _RecoverableAcceptanceSubmitSetResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_set_acceptance(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_recoverable_acceptance_submit_with_extensions_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _RecoverableAcceptanceSubmitWithExtensionsResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_acceptance_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def _read_oa_operation_control_observe_work_result(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -3597,6 +5827,123 @@ def _read_oa_operation_control_link_result_result(r):
     return v
 
 
+def _read_oa_operation_control_children_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _OperationControlChildrenResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_inventory_page(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_operation_control_tree_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _OperationControlTreeResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_work_tree(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_operation_control_follow_job_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _OperationControlFollowJobResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_work_observation(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def _read_oa_job_inventory_list_work_result(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -3621,6 +5968,45 @@ def _read_oa_job_inventory_list_work_result(r):
                     raise r.refuse("duplicate_field")
                 seen |= 1
                 v.value = _read_inventory_page(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_job_inventory_observe_inventory_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobInventoryObserveInventoryResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_inventory_observation(r)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -3714,6 +6100,201 @@ def _read_oa_job_operator_cancel_operation_result(r):
     return v
 
 
+def _read_oa_job_operator_list_account_units_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorListAccountUnitsResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_work_unit_page(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_job_operator_read_account_unit_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorReadAccountUnitResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_work_tree(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_job_operator_pause_operation_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorPauseOperationResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_operator_intent(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_job_operator_resume_operation_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorResumeOperationResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_operator_intent(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_job_operator_observe_account_inventory_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _JobOperatorObserveAccountInventoryResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_inventory_observation(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def decode(data):
     r = _Reader(bytes(data))
     r.ws()
@@ -3727,10 +6308,14 @@ def decode(data):
 _JSON_RECORDS = {
     RequestIdentity: (_write_request_identity, _read_request_identity),
     Submission: (_write_submission, _read_submission),
+    SubmissionWithExtensions: (_write_submission_with_extensions, _read_submission_with_extensions),
     Receipt: (_write_receipt, _read_receipt),
     AcceptanceResult: (_write_acceptance_result, _read_acceptance_result),
     HistoryWindow: (_write_history_window, _read_history_window),
     CancellationResult: (_write_cancellation_result, _read_cancellation_result),
+    SetMember: (_write_set_member, _read_set_member),
+    JobSet: (_write_job_set, _read_job_set),
+    SetAcceptance: (_write_set_acceptance, _read_set_acceptance),
     WorkProgress: (_write_work_progress, _read_work_progress),
     WorkFailure: (_write_work_failure, _read_work_failure),
     OperationSnapshot: (_write_operation_snapshot, _read_operation_snapshot),
@@ -3739,8 +6324,14 @@ _JSON_RECORDS = {
     ResultRead: (_write_result_read, _read_result_read),
     ResultLink: (_write_result_link, _read_result_link),
     WorkObservation: (_write_work_observation, _read_work_observation),
+    TreeNode: (_write_tree_node, _read_tree_node),
+    WorkTree: (_write_work_tree, _read_work_tree),
     InventoryPage: (_write_inventory_page, _read_inventory_page),
+    InventoryObservation: (_write_inventory_observation, _read_inventory_observation),
     OperatorCancellation: (_write_operator_cancellation, _read_operator_cancellation),
+    OperatorIntent: (_write_operator_intent, _read_operator_intent),
+    WorkUnit: (_write_work_unit, _read_work_unit),
+    WorkUnitPage: (_write_work_unit_page, _read_work_unit_page),
 }
 
 
@@ -3826,11 +6417,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -3909,13 +6519,191 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "RequestIdentity": (RequestIdentity, [("key", "string", "never"), ("history_epoch", "string", "never"), ("attempt", "i64", "zero"), ]),
     "Submission": (Submission, [("identity", "RequestIdentity", "never"), ("kind", "string", "never"), ("spec", "binary", "never"), ("required_guarantees", "list<string>", "never"), ("label", "string", "absent"), ]),
+    "SubmissionWithExtensions": (SubmissionWithExtensions, [("submission", "Submission", "never"), ("extensions", "map<string,json>", "zero"), ]),
     "Receipt": (Receipt, [("identity", "RequestIdentity", "never"), ("logical_owner", "string", "never"), ("operation_id", "string", "never"), ("accepted_guarantees", "list<string>", "never"), ("history_retention_ms", "i64", "never"), ]),
     "AcceptanceResult": (AcceptanceResult, [("outcome", "enum", "never"), ("receipt", "Receipt", "absent"), ("reason", "string", "never"), ]),
     "HistoryWindow": (HistoryWindow, [("logical_owner", "string", "never"), ("history_epoch", "string", "never"), ("minimum_retention_ms", "i64", "never"), ("result_retention_ms", "i64", "zero"), ]),
     "CancellationResult": (CancellationResult, [("outcome", "enum", "never"), ]),
+    "SetMember": (SetMember, [("submission", "Submission", "never"), ("parent", "string", "zero"), ("after", "list<string>", "zero"), ("on", "enum", "zero"), ("extensions", "map<string,json>", "zero"), ]),
+    "JobSet": (JobSet, [("members", "list<SetMember>", "never"), ("group", "bool", "zero"), ("label", "string", "absent"), ]),
+    "SetAcceptance": (SetAcceptance, [("outcome", "enum", "never"), ("receipts", "list<Receipt>", "never"), ("reason", "string", "never"), ("group", "string", "zero"), ]),
     "WorkProgress": (WorkProgress, [("done", "i64", "never"), ("total", "i64", "never"), ]),
     "WorkFailure": (WorkFailure, [("classification", "enum", "never"), ("message", "string", "never"), ("cause", "enum", "zero"), ]),
     "OperationSnapshot": (OperationSnapshot, [("receipt", "Receipt", "never"), ("state", "enum", "never"), ("progress", "WorkProgress", "never"), ("cancellation_requested", "bool", "never"), ("failure", "WorkFailure", "absent"), ("label", "string", "absent"), ("label_derived", "bool", "zero"), ("waiting", "string", "zero"), ]),
@@ -3924,33 +6712,61 @@ _SERVICE_RECORDS = {
     "ResultRead": (ResultRead, [("outcome", "enum", "never"), ("chunk", "ResultChunk", "absent"), ]),
     "ResultLink": (ResultLink, [("outcome", "enum", "never"), ("receipt", "Receipt", "absent"), ("size", "i64", "never"), ]),
     "WorkObservation": (WorkObservation, [("outcome", "enum", "never"), ("next", "string", "never"), ("snapshot", "OperationSnapshot", "absent"), ("mechanism", "enum", "never"), ]),
+    "TreeNode": (TreeNode, [("snapshot", "OperationSnapshot", "never"), ("parent", "string", "never"), ("group", "string", "zero"), ("depth", "i64", "never"), ]),
+    "WorkTree": (WorkTree, [("outcome", "enum", "never"), ("progress", "WorkProgress", "never"), ("nodes", "list<TreeNode>", "never"), ("complete", "bool", "never"), ]),
     "InventoryPage": (InventoryPage, [("outcome", "enum", "never"), ("snapshots", "list<OperationSnapshot>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
+    "InventoryObservation": (InventoryObservation, [("outcome", "enum", "never"), ("next", "string", "never"), ]),
     "OperatorCancellation": (OperatorCancellation, [("outcome", "enum", "never"), ]),
+    "OperatorIntent": (OperatorIntent, [("outcome", "enum", "never"), ]),
+    "WorkUnit": (WorkUnit, [("head", "string", "never"), ("group", "bool", "never"), ("state", "enum", "never"), ("progress", "WorkProgress", "never"), ("operations", "i64", "never"), ("complete", "bool", "never"), ("cancellation_requested", "bool", "never"), ("label", "string", "absent"), ("waiting", "string", "zero"), ("failure", "WorkFailure", "absent"), ]),
+    "WorkUnitPage": (WorkUnitPage, [("outcome", "enum", "never"), ("units", "list<WorkUnit>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
     "OARecoverableAcceptanceGetHistoryWindowArguments": (_RecoverableAcceptanceGetHistoryWindowArguments, []),
     "OARecoverableAcceptanceSubmitArguments": (_RecoverableAcceptanceSubmitArguments, [("submission", "Submission", "never"), ]),
     "OARecoverableAcceptanceReconcileArguments": (_RecoverableAcceptanceReconcileArguments, [("identity", "RequestIdentity", "never"), ]),
     "OARecoverableAcceptanceCancelWorkArguments": (_RecoverableAcceptanceCancelWorkArguments, [("identity", "RequestIdentity", "never"), ]),
+    "OARecoverableAcceptanceSubmitSetArguments": (_RecoverableAcceptanceSubmitSetArguments, [("job_set", "JobSet", "never"), ]),
+    "OARecoverableAcceptanceSubmitWithExtensionsArguments": (_RecoverableAcceptanceSubmitWithExtensionsArguments, [("request", "SubmissionWithExtensions", "never"), ]),
     "OAOperationControlObserveWorkArguments": (_OperationControlObserveWorkArguments, [("identity", "RequestIdentity", "never"), ]),
     "OAOperationControlFollowWorkArguments": (_OperationControlFollowWorkArguments, [("identity", "RequestIdentity", "never"), ("after", "string", "never"), ("wait_ms", "i64", "never"), ]),
     "OAOperationControlReadResultArguments": (_OperationControlReadResultArguments, [("identity", "RequestIdentity", "never"), ("offset", "i64", "never"), ("max_bytes", "i64", "never"), ]),
     "OAOperationControlLinkResultArguments": (_OperationControlLinkResultArguments, [("identity", "RequestIdentity", "never"), ("destination", "string", "never"), ]),
+    "OAOperationControlChildrenArguments": (_OperationControlChildrenArguments, [("parent", "RequestIdentity", "never"), ("cursor", "string", "never"), ]),
+    "OAOperationControlTreeArguments": (_OperationControlTreeArguments, [("identity", "RequestIdentity", "never"), ]),
+    "OAOperationControlFollowJobArguments": (_OperationControlFollowJobArguments, [("identity", "RequestIdentity", "never"), ("after", "string", "never"), ("wait_ms", "i64", "never"), ]),
     "OAJobInventoryListWorkArguments": (_JobInventoryListWorkArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
+    "OAJobInventoryObserveInventoryArguments": (_JobInventoryObserveInventoryArguments, [("after", "string", "never"), ("wait_ms", "i64", "never"), ]),
     "OAJobOperatorListAccountWorkArguments": (_JobOperatorListAccountWorkArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
     "OAJobOperatorCancelOperationArguments": (_JobOperatorCancelOperationArguments, [("operation_id", "string", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OAJobOperatorListAccountUnitsArguments": (_JobOperatorListAccountUnitsArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
+    "OAJobOperatorReadAccountUnitArguments": (_JobOperatorReadAccountUnitArguments, [("operation_id", "string", "never"), ]),
+    "OAJobOperatorPauseOperationArguments": (_JobOperatorPauseOperationArguments, [("operation_id", "string", "never"), ]),
+    "OAJobOperatorResumeOperationArguments": (_JobOperatorResumeOperationArguments, [("operation_id", "string", "never"), ]),
+    "OAJobOperatorObserveAccountInventoryArguments": (_JobOperatorObserveAccountInventoryArguments, [("after", "string", "never"), ("wait_ms", "i64", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OARecoverableAcceptanceGetHistoryWindowResult": (_RecoverableAcceptanceGetHistoryWindowResult, [("value", "HistoryWindow", "never"), ]),
     "OARecoverableAcceptanceSubmitResult": (_RecoverableAcceptanceSubmitResult, [("value", "AcceptanceResult", "never"), ]),
     "OARecoverableAcceptanceReconcileResult": (_RecoverableAcceptanceReconcileResult, [("value", "AcceptanceResult", "never"), ]),
     "OARecoverableAcceptanceCancelWorkResult": (_RecoverableAcceptanceCancelWorkResult, [("value", "CancellationResult", "never"), ]),
+    "OARecoverableAcceptanceSubmitSetResult": (_RecoverableAcceptanceSubmitSetResult, [("value", "SetAcceptance", "never"), ]),
+    "OARecoverableAcceptanceSubmitWithExtensionsResult": (_RecoverableAcceptanceSubmitWithExtensionsResult, [("value", "AcceptanceResult", "never"), ]),
     "OAOperationControlObserveWorkResult": (_OperationControlObserveWorkResult, [("value", "ObservationResult", "never"), ]),
     "OAOperationControlFollowWorkResult": (_OperationControlFollowWorkResult, [("value", "WorkObservation", "never"), ]),
     "OAOperationControlReadResultResult": (_OperationControlReadResultResult, [("value", "ResultRead", "never"), ]),
     "OAOperationControlLinkResultResult": (_OperationControlLinkResultResult, [("value", "ResultLink", "never"), ]),
+    "OAOperationControlChildrenResult": (_OperationControlChildrenResult, [("value", "InventoryPage", "never"), ]),
+    "OAOperationControlTreeResult": (_OperationControlTreeResult, [("value", "WorkTree", "never"), ]),
+    "OAOperationControlFollowJobResult": (_OperationControlFollowJobResult, [("value", "WorkObservation", "never"), ]),
     "OAJobInventoryListWorkResult": (_JobInventoryListWorkResult, [("value", "InventoryPage", "never"), ]),
+    "OAJobInventoryObserveInventoryResult": (_JobInventoryObserveInventoryResult, [("value", "InventoryObservation", "never"), ]),
     "OAJobOperatorListAccountWorkResult": (_JobOperatorListAccountWorkResult, [("value", "InventoryPage", "never"), ]),
     "OAJobOperatorCancelOperationResult": (_JobOperatorCancelOperationResult, [("value", "OperatorCancellation", "never"), ]),
+    "OAJobOperatorListAccountUnitsResult": (_JobOperatorListAccountUnitsResult, [("value", "WorkUnitPage", "never"), ]),
+    "OAJobOperatorReadAccountUnitResult": (_JobOperatorReadAccountUnitResult, [("value", "WorkTree", "never"), ]),
+    "OAJobOperatorPauseOperationResult": (_JobOperatorPauseOperationResult, [("value", "OperatorIntent", "never"), ]),
+    "OAJobOperatorResumeOperationResult": (_JobOperatorResumeOperationResult, [("value", "OperatorIntent", "never"), ]),
+    "OAJobOperatorObserveAccountInventoryResult": (_JobOperatorObserveAccountInventoryResult, [("value", "InventoryObservation", "never"), ]),
 }
 
 
@@ -3983,6 +6799,20 @@ class RecoverableAcceptance:
         never this operation and never relinquishes accepted work ownership."""
         raise NotImplementedError
 
+    def submit_set(self, job_set: JobSet) -> SetAcceptance:
+        """Admit every member or none (JOB-Y2). Each member is decided as Submit of
+        its own kind and keeps its own request identity, receipt and
+        observation. A replay of the same set returns the original receipts. An
+        earlier acceptance@1 provider answers unknown_method."""
+        raise NotImplementedError
+
+    def submit_with_extensions(self, request: SubmissionWithExtensions) -> AcceptanceResult:
+        """Submit with the record extensions the kind declares (JOB-A20). Identity,
+        equality, journal and receipt are Submit's: a Submit and a
+        SubmitWithExtensions of one identity are one request. An earlier
+        acceptance@1 provider answers unknown_method."""
+        raise NotImplementedError
+
 
 class RecoverableAcceptanceClient(RecoverableAcceptance):
     """Calls abstraction.job/acceptance@1 through a transport that exchanges frames."""
@@ -3994,8 +6824,7 @@ class RecoverableAcceptanceClient(RecoverableAcceptance):
         _args = _RecoverableAcceptanceGetHistoryWindowArguments()
         _arguments = _service_encode(_write_oa_recoverable_acceptance_get_history_window_arguments, _args, 1)
         _service_decode(_read_oa_recoverable_acceptance_get_history_window_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/acceptance@1", "GetHistoryWindow", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/acceptance@1", "GetHistoryWindow")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/acceptance@1", "GetHistoryWindow", _arguments), "abstraction.job/acceptance@1", "GetHistoryWindow")
         _result = _service_decode(_read_oa_recoverable_acceptance_get_history_window_result, _payload, 1)
         return _result.value
 
@@ -4005,8 +6834,7 @@ class RecoverableAcceptanceClient(RecoverableAcceptance):
         _args.submission = submission
         _arguments = _service_encode(_write_oa_recoverable_acceptance_submit_arguments, _args, 1)
         _service_decode(_read_oa_recoverable_acceptance_submit_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/acceptance@1", "Submit", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/acceptance@1", "Submit")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/acceptance@1", "Submit", _arguments), "abstraction.job/acceptance@1", "Submit")
         _result = _service_decode(_read_oa_recoverable_acceptance_submit_result, _payload, 1)
         return _result.value
 
@@ -4016,8 +6844,7 @@ class RecoverableAcceptanceClient(RecoverableAcceptance):
         _args.identity = identity
         _arguments = _service_encode(_write_oa_recoverable_acceptance_reconcile_arguments, _args, 1)
         _service_decode(_read_oa_recoverable_acceptance_reconcile_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/acceptance@1", "Reconcile", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/acceptance@1", "Reconcile")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/acceptance@1", "Reconcile", _arguments), "abstraction.job/acceptance@1", "Reconcile")
         _result = _service_decode(_read_oa_recoverable_acceptance_reconcile_result, _payload, 1)
         return _result.value
 
@@ -4027,10 +6854,181 @@ class RecoverableAcceptanceClient(RecoverableAcceptance):
         _args.identity = identity
         _arguments = _service_encode(_write_oa_recoverable_acceptance_cancel_work_arguments, _args, 1)
         _service_decode(_read_oa_recoverable_acceptance_cancel_work_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/acceptance@1", "CancelWork", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/acceptance@1", "CancelWork")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/acceptance@1", "CancelWork", _arguments), "abstraction.job/acceptance@1", "CancelWork")
         _result = _service_decode(_read_oa_recoverable_acceptance_cancel_work_result, _payload, 1)
         return _result.value
+
+    def submit_set(self, job_set: JobSet) -> SetAcceptance:
+        _service_check("JobSet", job_set)
+        _args = _RecoverableAcceptanceSubmitSetArguments()
+        _args.job_set = job_set
+        _arguments = _service_encode(_write_oa_recoverable_acceptance_submit_set_arguments, _args, 1)
+        _service_decode(_read_oa_recoverable_acceptance_submit_set_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/acceptance@1", "SubmitSet", _arguments), "abstraction.job/acceptance@1", "SubmitSet")
+        _result = _service_decode(_read_oa_recoverable_acceptance_submit_set_result, _payload, 1)
+        return _result.value
+
+    def submit_with_extensions(self, request: SubmissionWithExtensions) -> AcceptanceResult:
+        _service_check("SubmissionWithExtensions", request)
+        _args = _RecoverableAcceptanceSubmitWithExtensionsArguments()
+        _args.request = request
+        _arguments = _service_encode(_write_oa_recoverable_acceptance_submit_with_extensions_arguments, _args, 1)
+        _service_decode(_read_oa_recoverable_acceptance_submit_with_extensions_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/acceptance@1", "SubmitWithExtensions", _arguments), "abstraction.job/acceptance@1", "SubmitWithExtensions")
+        _result = _service_decode(_read_oa_recoverable_acceptance_submit_with_extensions_result, _payload, 1)
+        return _result.value
+
+
+class RecoverableAcceptanceDispatcher:
+    """Answers abstraction.job/acceptance@1 frames with handler, an object with RecoverableAcceptance's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.job/acceptance@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.job/acceptance@1", True, ""
+        ok, why = ready()
+        return "abstraction.job/acceptance@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.job/acceptance@1":
+            raise DispatchError("unknown_service")
+        if request.method == "GetHistoryWindow":
+            raise DispatchError("wrong_mode")
+        if request.method == "Submit":
+            raise DispatchError("wrong_mode")
+        if request.method == "Reconcile":
+            raise DispatchError("wrong_mode")
+        if request.method == "CancelWork":
+            raise DispatchError("wrong_mode")
+        if request.method == "SubmitSet":
+            raise DispatchError("wrong_mode")
+        if request.method == "SubmitWithExtensions":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.job/acceptance@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "GetHistoryWindow":
+                args = _service_decode(_read_oa_recoverable_acceptance_get_history_window_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_get_history_window(args))
+            if request.method == "Submit":
+                args = _service_decode(_read_oa_recoverable_acceptance_submit_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_submit(args))
+            if request.method == "Reconcile":
+                args = _service_decode(_read_oa_recoverable_acceptance_reconcile_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_reconcile(args))
+            if request.method == "CancelWork":
+                args = _service_decode(_read_oa_recoverable_acceptance_cancel_work_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_cancel_work(args))
+            if request.method == "SubmitSet":
+                args = _service_decode(_read_oa_recoverable_acceptance_submit_set_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_submit_set(args))
+            if request.method == "SubmitWithExtensions":
+                args = _service_decode(_read_oa_recoverable_acceptance_submit_with_extensions_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_submit_with_extensions(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_get_history_window(self, args):
+        try:
+            result = self.handler.get_history_window()
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/acceptance@1", "GetHistoryWindow")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RecoverableAcceptanceGetHistoryWindowResult, _write_oa_recoverable_acceptance_get_history_window_result, _read_oa_recoverable_acceptance_get_history_window_result, "HistoryWindow", result)
+        return payload
+
+    def _invoke_submit(self, args):
+        try:
+            result = self.handler.submit(args.submission)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/acceptance@1", "Submit")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RecoverableAcceptanceSubmitResult, _write_oa_recoverable_acceptance_submit_result, _read_oa_recoverable_acceptance_submit_result, "AcceptanceResult", result)
+        return payload
+
+    def _invoke_reconcile(self, args):
+        try:
+            result = self.handler.reconcile(args.identity)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/acceptance@1", "Reconcile")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RecoverableAcceptanceReconcileResult, _write_oa_recoverable_acceptance_reconcile_result, _read_oa_recoverable_acceptance_reconcile_result, "AcceptanceResult", result)
+        return payload
+
+    def _invoke_cancel_work(self, args):
+        try:
+            result = self.handler.cancel_work(args.identity)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/acceptance@1", "CancelWork")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RecoverableAcceptanceCancelWorkResult, _write_oa_recoverable_acceptance_cancel_work_result, _read_oa_recoverable_acceptance_cancel_work_result, "CancellationResult", result)
+        return payload
+
+    def _invoke_submit_set(self, args):
+        try:
+            result = self.handler.submit_set(args.job_set)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/acceptance@1", "SubmitSet")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RecoverableAcceptanceSubmitSetResult, _write_oa_recoverable_acceptance_submit_set_result, _read_oa_recoverable_acceptance_submit_set_result, "SetAcceptance", result)
+        return payload
+
+    def _invoke_submit_with_extensions(self, args):
+        try:
+            result = self.handler.submit_with_extensions(args.request)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/acceptance@1", "SubmitWithExtensions")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RecoverableAcceptanceSubmitWithExtensionsResult, _write_oa_recoverable_acceptance_submit_with_extensions_result, _read_oa_recoverable_acceptance_submit_with_extensions_result, "AcceptanceResult", result)
+        return payload
 
 
 class OperationControl:
@@ -4067,6 +7065,29 @@ class OperationControl:
         not exist yet. This call never seals an absent identity (JOB-A17)."""
         raise NotImplementedError
 
+    def children(self, parent: RequestIdentity, cursor: str) -> InventoryPage:
+        """List the direct children of the caller's own operation, at most 64 per
+        page, ordered by operation id. Empty cursor starts; next is empty on the
+        last page. Children of another scope are never listed (JOB-Y6). An
+        earlier operations@1 provider answers unknown_method."""
+        raise NotImplementedError
+
+    def tree(self, identity: RequestIdentity) -> WorkTree:
+        """Observe the caller's own operation with its descendants and their
+        rolled-up progress (JOB-Y7). An earlier operations@1 provider answers
+        unknown_method."""
+        raise NotImplementedError
+
+    def follow_job(self, identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation:
+        """FollowWork's form for the job's own state (JOB-N3): wait at most 30000ms
+        for a change of the operation's state, lease owner or error. Progress
+        alone and changes of descendants are no change. Recheck receiving
+        authority after every read and wake. Provider restart gives gap; a
+        foreign scope or identity cursor is forbidden. Cancellation ends only
+        this read. An earlier operations@1 provider's unknown_method reads
+        unsupported."""
+        raise NotImplementedError
+
 
 class OperationControlClient(OperationControl):
     """Calls abstraction.job/operations@1 through a transport that exchanges frames."""
@@ -4080,8 +7101,7 @@ class OperationControlClient(OperationControl):
         _args.identity = identity
         _arguments = _service_encode(_write_oa_operation_control_observe_work_arguments, _args, 1)
         _service_decode(_read_oa_operation_control_observe_work_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/operations@1", "ObserveWork", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/operations@1", "ObserveWork")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "ObserveWork", _arguments), "abstraction.job/operations@1", "ObserveWork")
         _result = _service_decode(_read_oa_operation_control_observe_work_result, _payload, 1)
         return _result.value
 
@@ -4095,8 +7115,7 @@ class OperationControlClient(OperationControl):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_operation_control_follow_work_arguments, _args, 1)
         _service_decode(_read_oa_operation_control_follow_work_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/operations@1", "FollowWork", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/operations@1", "FollowWork")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "FollowWork", _arguments), "abstraction.job/operations@1", "FollowWork")
         _result = _service_decode(_read_oa_operation_control_follow_work_result, _payload, 1)
         return _result.value
 
@@ -4123,8 +7142,7 @@ class OperationControlClient(OperationControl):
         _args.max_bytes = max_bytes
         _arguments = _service_encode(_write_oa_operation_control_read_result_arguments, _args, 1)
         _service_decode(_read_oa_operation_control_read_result_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/operations@1", "ReadResult", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/operations@1", "ReadResult")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "ReadResult", _arguments), "abstraction.job/operations@1", "ReadResult")
         _result = _service_decode(_read_oa_operation_control_read_result_result, _payload, 1)
         return _result.value
 
@@ -4136,10 +7154,226 @@ class OperationControlClient(OperationControl):
         _args.destination = destination
         _arguments = _service_encode(_write_oa_operation_control_link_result_arguments, _args, 1)
         _service_decode(_read_oa_operation_control_link_result_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/operations@1", "LinkResult", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/operations@1", "LinkResult")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "LinkResult", _arguments), "abstraction.job/operations@1", "LinkResult")
         _result = _service_decode(_read_oa_operation_control_link_result_result, _payload, 1)
         return _result.value
+
+    def children(self, parent: RequestIdentity, cursor: str) -> InventoryPage:
+        _service_check("RequestIdentity", parent)
+        _service_check("string", cursor)
+        _args = _OperationControlChildrenArguments()
+        _args.parent = parent
+        _args.cursor = cursor
+        _arguments = _service_encode(_write_oa_operation_control_children_arguments, _args, 1)
+        _service_decode(_read_oa_operation_control_children_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "Children", _arguments), "abstraction.job/operations@1", "Children")
+        _result = _service_decode(_read_oa_operation_control_children_result, _payload, 1)
+        return _result.value
+
+    def tree(self, identity: RequestIdentity) -> WorkTree:
+        _service_check("RequestIdentity", identity)
+        _args = _OperationControlTreeArguments()
+        _args.identity = identity
+        _arguments = _service_encode(_write_oa_operation_control_tree_arguments, _args, 1)
+        _service_decode(_read_oa_operation_control_tree_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "Tree", _arguments), "abstraction.job/operations@1", "Tree")
+        _result = _service_decode(_read_oa_operation_control_tree_result, _payload, 1)
+        return _result.value
+
+    def follow_job(self, identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation:
+        _service_check("RequestIdentity", identity)
+        _service_check("string", after)
+        _service_check("i64", wait_ms)
+        _args = _OperationControlFollowJobArguments()
+        _args.identity = identity
+        _args.after = after
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_operation_control_follow_job_arguments, _args, 1)
+        _service_decode(_read_oa_operation_control_follow_job_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operations@1", "FollowJob", _arguments), "abstraction.job/operations@1", "FollowJob")
+        _result = _service_decode(_read_oa_operation_control_follow_job_result, _payload, 1)
+        return _result.value
+
+    def follow_job_pages(self, identity: RequestIdentity, after: str, wait_ms: int):
+        if type(wait_ms) is not int or not 0 <= wait_ms <= 30000:
+            raise ValueError("observe wait_ms is 0..30000")
+        _observe_client = self
+        class _ObservePages:
+            def __iter__(self): return self
+            def __next__(self):
+                nonlocal after
+                _observe_page = _observe_client.follow_job(identity, after, wait_ms)
+                after = _observe_page.next
+                return _observe_page
+        return _ObservePages()
+
+
+class OperationControlDispatcher:
+    """Answers abstraction.job/operations@1 frames with handler, an object with OperationControl's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.job/operations@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.job/operations@1", True, ""
+        ok, why = ready()
+        return "abstraction.job/operations@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.job/operations@1":
+            raise DispatchError("unknown_service")
+        if request.method == "ObserveWork":
+            raise DispatchError("wrong_mode")
+        if request.method == "FollowWork":
+            raise DispatchError("wrong_mode")
+        if request.method == "ReadResult":
+            raise DispatchError("wrong_mode")
+        if request.method == "LinkResult":
+            raise DispatchError("wrong_mode")
+        if request.method == "Children":
+            raise DispatchError("wrong_mode")
+        if request.method == "Tree":
+            raise DispatchError("wrong_mode")
+        if request.method == "FollowJob":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.job/operations@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ObserveWork":
+                args = _service_decode(_read_oa_operation_control_observe_work_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_work(args))
+            if request.method == "FollowWork":
+                args = _service_decode(_read_oa_operation_control_follow_work_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_follow_work(args))
+            if request.method == "ReadResult":
+                args = _service_decode(_read_oa_operation_control_read_result_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read_result(args))
+            if request.method == "LinkResult":
+                args = _service_decode(_read_oa_operation_control_link_result_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_link_result(args))
+            if request.method == "Children":
+                args = _service_decode(_read_oa_operation_control_children_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_children(args))
+            if request.method == "Tree":
+                args = _service_decode(_read_oa_operation_control_tree_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_tree(args))
+            if request.method == "FollowJob":
+                args = _service_decode(_read_oa_operation_control_follow_job_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_follow_job(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_observe_work(self, args):
+        try:
+            result = self.handler.observe_work(args.identity)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "ObserveWork")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlObserveWorkResult, _write_oa_operation_control_observe_work_result, _read_oa_operation_control_observe_work_result, "ObservationResult", result)
+        return payload
+
+    def _invoke_follow_work(self, args):
+        try:
+            result = self.handler.follow_work(args.identity, args.after, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "FollowWork")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlFollowWorkResult, _write_oa_operation_control_follow_work_result, _read_oa_operation_control_follow_work_result, "WorkObservation", result)
+        return payload
+
+    def _invoke_read_result(self, args):
+        try:
+            result = self.handler.read_result(args.identity, args.offset, args.max_bytes)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "ReadResult")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlReadResultResult, _write_oa_operation_control_read_result_result, _read_oa_operation_control_read_result_result, "ResultRead", result)
+        return payload
+
+    def _invoke_link_result(self, args):
+        try:
+            result = self.handler.link_result(args.identity, args.destination)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "LinkResult")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlLinkResultResult, _write_oa_operation_control_link_result_result, _read_oa_operation_control_link_result_result, "ResultLink", result)
+        return payload
+
+    def _invoke_children(self, args):
+        try:
+            result = self.handler.children(args.parent, args.cursor)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "Children")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlChildrenResult, _write_oa_operation_control_children_result, _read_oa_operation_control_children_result, "InventoryPage", result)
+        return payload
+
+    def _invoke_tree(self, args):
+        try:
+            result = self.handler.tree(args.identity)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "Tree")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlTreeResult, _write_oa_operation_control_tree_result, _read_oa_operation_control_tree_result, "WorkTree", result)
+        return payload
+
+    def _invoke_follow_job(self, args):
+        try:
+            result = self.handler.follow_job(args.identity, args.after, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operations@1", "FollowJob")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_OperationControlFollowJobResult, _write_oa_operation_control_follow_job_result, _read_oa_operation_control_follow_job_result, "WorkObservation", result)
+        return payload
 
 
 class JobInventory:
@@ -4163,6 +7397,15 @@ class JobInventory:
         protocol is supplied."""
         raise NotImplementedError
 
+    def observe_inventory(self, after: str, wait_ms: int) -> InventoryObservation:
+        """Wait at most 30000ms for a change ListWork would answer differently for
+        the authenticated acceptance scope, through the job store's change
+        events and watch.Gate (JOB-N4). Authorization is ListWork's, rechecked
+        after every read and wake. Provider restart or a foreign scope cursor
+        gives gap. Cancellation ends only this read. An earlier inventory@1
+        provider answers unknown_method."""
+        raise NotImplementedError
+
 
 class JobInventoryClient(JobInventory):
     """Calls abstraction.job/inventory@1 through a transport that exchanges frames."""
@@ -4178,10 +7421,122 @@ class JobInventoryClient(JobInventory):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_job_inventory_list_work_arguments, _args, 1)
         _service_decode(_read_oa_job_inventory_list_work_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/inventory@1", "ListWork", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/inventory@1", "ListWork")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/inventory@1", "ListWork", _arguments), "abstraction.job/inventory@1", "ListWork")
         _result = _service_decode(_read_oa_job_inventory_list_work_result, _payload, 1)
         return _result.value
+
+    def observe_inventory(self, after: str, wait_ms: int) -> InventoryObservation:
+        _service_check("string", after)
+        _service_check("i64", wait_ms)
+        _args = _JobInventoryObserveInventoryArguments()
+        _args.after = after
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_job_inventory_observe_inventory_arguments, _args, 1)
+        _service_decode(_read_oa_job_inventory_observe_inventory_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/inventory@1", "ObserveInventory", _arguments), "abstraction.job/inventory@1", "ObserveInventory")
+        _result = _service_decode(_read_oa_job_inventory_observe_inventory_result, _payload, 1)
+        return _result.value
+
+    def observe_inventory_pages(self, after: str, wait_ms: int):
+        if type(wait_ms) is not int or not 0 <= wait_ms <= 30000:
+            raise ValueError("observe wait_ms is 0..30000")
+        _observe_client = self
+        class _ObservePages:
+            def __iter__(self): return self
+            def __next__(self):
+                nonlocal after
+                _observe_page = _observe_client.observe_inventory(after, wait_ms)
+                after = _observe_page.next
+                return _observe_page
+        return _ObservePages()
+
+
+class JobInventoryDispatcher:
+    """Answers abstraction.job/inventory@1 frames with handler, an object with JobInventory's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.job/inventory@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.job/inventory@1", True, ""
+        ok, why = ready()
+        return "abstraction.job/inventory@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.job/inventory@1":
+            raise DispatchError("unknown_service")
+        if request.method == "ListWork":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObserveInventory":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.job/inventory@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ListWork":
+                args = _service_decode(_read_oa_job_inventory_list_work_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_work(args))
+            if request.method == "ObserveInventory":
+                args = _service_decode(_read_oa_job_inventory_observe_inventory_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_inventory(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_list_work(self, args):
+        try:
+            result = self.handler.list_work(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/inventory@1", "ListWork")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobInventoryListWorkResult, _write_oa_job_inventory_list_work_result, _read_oa_job_inventory_list_work_result, "InventoryPage", result)
+        return payload
+
+    def _invoke_observe_inventory(self, args):
+        try:
+            result = self.handler.observe_inventory(args.after, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/inventory@1", "ObserveInventory")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobInventoryObserveInventoryResult, _write_oa_job_inventory_observe_inventory_result, _read_oa_job_inventory_observe_inventory_result, "InventoryObservation", result)
+        return payload
 
 
 class JobOperator:
@@ -4211,6 +7566,59 @@ class JobOperator:
         through its submitter or ListAccountWork for its terminal state."""
         raise NotImplementedError
 
+    def list_account_units(self, cursor: str, limit: int) -> WorkUnitPage:
+        """List the units of accepted work of every caller scope of this provider,
+        one entry per unit at its head, under ListAccountWork's limit, session,
+        replay and gap rules; limit is 1..64 units. A cursor is bound to the
+        caller and to this listing: it never continues ListWork or
+        ListAccountWork, and theirs never continue it. Each call reads at most
+        256 records, counting every node of every unit it reports; a page ends
+        at a unit boundary, and its first unit is always reported. Each call is
+        decided by the rule abstraction.job/inventory.read on
+        abstraction.job/acceptance@1 before any record is read (JOB-Y10). An
+        earlier operator@1 provider answers unknown_method."""
+        raise NotImplementedError
+
+    def read_account_unit(self, operation_id: str) -> WorkTree:
+        """Observe the unit holding this operation id, under CancelOperation's id
+        rules: its nodes depth first, at most 256, with the unit's rolled-up
+        progress. In a group unit the members are depth 0, in operation id
+        order, each followed by its descendants. A malformed id is invalid; an
+        id the provider does not hold is unknown. Each call is decided by the
+        rule abstraction.job/inventory.read on abstraction.job/acceptance@1
+        before any record is read, so a refused caller learns nothing about the
+        id (JOB-Y10). An earlier operator@1 provider answers unknown_method."""
+        raise NotImplementedError
+
+    def pause_operation(self, operation_id: str) -> OperatorIntent:
+        """Record pause intent on the operation with this id and on what
+        CancelOperation reaches from it inside its unit: its unfinished
+        descendants, and for a group member the group's unfinished members
+        (JOB-Y9). Intent lands only on operations whose kind honours pause;
+        cancel intent is kept. The id follows CancelOperation's rules. Each call
+        is decided by the rule abstraction.job/acceptance.cancel on
+        abstraction.job/acceptance@1 before any record is read, and the intent
+        records the caller's scope (JOB-A21). An earlier operator@1 provider
+        answers unknown_method."""
+        raise NotImplementedError
+
+    def resume_operation(self, operation_id: str) -> OperatorIntent:
+        """Record run intent on what PauseOperation reaches from this id, under its
+        rules and its rule abstraction.job/acceptance.cancel (JOB-A21). An
+        earlier operator@1 provider answers unknown_method."""
+        raise NotImplementedError
+
+    def observe_account_inventory(self, after: str, wait_ms: int) -> InventoryObservation:
+        """Wait at most 30000ms for a change ListAccountWork or ListAccountUnits
+        would answer differently, through the job store's change events and
+        watch.Gate (JOB-N4). Each call is decided by the rule
+        abstraction.job/inventory.read on abstraction.job/acceptance@1 before
+        any record is read, and the decision is rechecked after every read and
+        wake. Provider restart or a foreign caller cursor gives gap.
+        Cancellation ends only this read. An earlier operator@1 provider answers
+        unknown_method."""
+        raise NotImplementedError
+
 
 class JobOperatorClient(JobOperator):
     """Calls abstraction.job/operator@1 through a transport that exchanges frames."""
@@ -4226,8 +7634,7 @@ class JobOperatorClient(JobOperator):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_job_operator_list_account_work_arguments, _args, 1)
         _service_decode(_read_oa_job_operator_list_account_work_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/operator@1", "ListAccountWork", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/operator@1", "ListAccountWork")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "ListAccountWork", _arguments), "abstraction.job/operator@1", "ListAccountWork")
         _result = _service_decode(_read_oa_job_operator_list_account_work_result, _payload, 1)
         return _result.value
 
@@ -4237,10 +7644,254 @@ class JobOperatorClient(JobOperator):
         _args.operation_id = operation_id
         _arguments = _service_encode(_write_oa_job_operator_cancel_operation_arguments, _args, 1)
         _service_decode(_read_oa_job_operator_cancel_operation_arguments, _arguments, 1)
-        _request = _service_request("abstraction.job/operator@1", "CancelOperation", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.job/operator@1", "CancelOperation")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "CancelOperation", _arguments), "abstraction.job/operator@1", "CancelOperation")
         _result = _service_decode(_read_oa_job_operator_cancel_operation_result, _payload, 1)
         return _result.value
+
+    def list_account_units(self, cursor: str, limit: int) -> WorkUnitPage:
+        _service_check("string", cursor)
+        _service_check("i64", limit)
+        _args = _JobOperatorListAccountUnitsArguments()
+        _args.cursor = cursor
+        _args.limit = limit
+        _arguments = _service_encode(_write_oa_job_operator_list_account_units_arguments, _args, 1)
+        _service_decode(_read_oa_job_operator_list_account_units_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "ListAccountUnits", _arguments), "abstraction.job/operator@1", "ListAccountUnits")
+        _result = _service_decode(_read_oa_job_operator_list_account_units_result, _payload, 1)
+        return _result.value
+
+    def read_account_unit(self, operation_id: str) -> WorkTree:
+        _service_check("string", operation_id)
+        _args = _JobOperatorReadAccountUnitArguments()
+        _args.operation_id = operation_id
+        _arguments = _service_encode(_write_oa_job_operator_read_account_unit_arguments, _args, 1)
+        _service_decode(_read_oa_job_operator_read_account_unit_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "ReadAccountUnit", _arguments), "abstraction.job/operator@1", "ReadAccountUnit")
+        _result = _service_decode(_read_oa_job_operator_read_account_unit_result, _payload, 1)
+        return _result.value
+
+    def pause_operation(self, operation_id: str) -> OperatorIntent:
+        _service_check("string", operation_id)
+        _args = _JobOperatorPauseOperationArguments()
+        _args.operation_id = operation_id
+        _arguments = _service_encode(_write_oa_job_operator_pause_operation_arguments, _args, 1)
+        _service_decode(_read_oa_job_operator_pause_operation_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "PauseOperation", _arguments), "abstraction.job/operator@1", "PauseOperation")
+        _result = _service_decode(_read_oa_job_operator_pause_operation_result, _payload, 1)
+        return _result.value
+
+    def resume_operation(self, operation_id: str) -> OperatorIntent:
+        _service_check("string", operation_id)
+        _args = _JobOperatorResumeOperationArguments()
+        _args.operation_id = operation_id
+        _arguments = _service_encode(_write_oa_job_operator_resume_operation_arguments, _args, 1)
+        _service_decode(_read_oa_job_operator_resume_operation_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "ResumeOperation", _arguments), "abstraction.job/operator@1", "ResumeOperation")
+        _result = _service_decode(_read_oa_job_operator_resume_operation_result, _payload, 1)
+        return _result.value
+
+    def observe_account_inventory(self, after: str, wait_ms: int) -> InventoryObservation:
+        _service_check("string", after)
+        _service_check("i64", wait_ms)
+        _args = _JobOperatorObserveAccountInventoryArguments()
+        _args.after = after
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_job_operator_observe_account_inventory_arguments, _args, 1)
+        _service_decode(_read_oa_job_operator_observe_account_inventory_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.job/operator@1", "ObserveAccountInventory", _arguments), "abstraction.job/operator@1", "ObserveAccountInventory")
+        _result = _service_decode(_read_oa_job_operator_observe_account_inventory_result, _payload, 1)
+        return _result.value
+
+    def observe_account_inventory_pages(self, after: str, wait_ms: int):
+        if type(wait_ms) is not int or not 0 <= wait_ms <= 30000:
+            raise ValueError("observe wait_ms is 0..30000")
+        _observe_client = self
+        class _ObservePages:
+            def __iter__(self): return self
+            def __next__(self):
+                nonlocal after
+                _observe_page = _observe_client.observe_account_inventory(after, wait_ms)
+                after = _observe_page.next
+                return _observe_page
+        return _ObservePages()
+
+
+class JobOperatorDispatcher:
+    """Answers abstraction.job/operator@1 frames with handler, an object with JobOperator's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.job/operator@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.job/operator@1", True, ""
+        ok, why = ready()
+        return "abstraction.job/operator@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.job/operator@1":
+            raise DispatchError("unknown_service")
+        if request.method == "ListAccountWork":
+            raise DispatchError("wrong_mode")
+        if request.method == "CancelOperation":
+            raise DispatchError("wrong_mode")
+        if request.method == "ListAccountUnits":
+            raise DispatchError("wrong_mode")
+        if request.method == "ReadAccountUnit":
+            raise DispatchError("wrong_mode")
+        if request.method == "PauseOperation":
+            raise DispatchError("wrong_mode")
+        if request.method == "ResumeOperation":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObserveAccountInventory":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.job/operator@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "ListAccountWork":
+                args = _service_decode(_read_oa_job_operator_list_account_work_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_account_work(args))
+            if request.method == "CancelOperation":
+                args = _service_decode(_read_oa_job_operator_cancel_operation_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_cancel_operation(args))
+            if request.method == "ListAccountUnits":
+                args = _service_decode(_read_oa_job_operator_list_account_units_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_list_account_units(args))
+            if request.method == "ReadAccountUnit":
+                args = _service_decode(_read_oa_job_operator_read_account_unit_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_read_account_unit(args))
+            if request.method == "PauseOperation":
+                args = _service_decode(_read_oa_job_operator_pause_operation_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_pause_operation(args))
+            if request.method == "ResumeOperation":
+                args = _service_decode(_read_oa_job_operator_resume_operation_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_resume_operation(args))
+            if request.method == "ObserveAccountInventory":
+                args = _service_decode(_read_oa_job_operator_observe_account_inventory_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_account_inventory(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_list_account_work(self, args):
+        try:
+            result = self.handler.list_account_work(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "ListAccountWork")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorListAccountWorkResult, _write_oa_job_operator_list_account_work_result, _read_oa_job_operator_list_account_work_result, "InventoryPage", result)
+        return payload
+
+    def _invoke_cancel_operation(self, args):
+        try:
+            result = self.handler.cancel_operation(args.operation_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "CancelOperation")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorCancelOperationResult, _write_oa_job_operator_cancel_operation_result, _read_oa_job_operator_cancel_operation_result, "OperatorCancellation", result)
+        return payload
+
+    def _invoke_list_account_units(self, args):
+        try:
+            result = self.handler.list_account_units(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "ListAccountUnits")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorListAccountUnitsResult, _write_oa_job_operator_list_account_units_result, _read_oa_job_operator_list_account_units_result, "WorkUnitPage", result)
+        return payload
+
+    def _invoke_read_account_unit(self, args):
+        try:
+            result = self.handler.read_account_unit(args.operation_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "ReadAccountUnit")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorReadAccountUnitResult, _write_oa_job_operator_read_account_unit_result, _read_oa_job_operator_read_account_unit_result, "WorkTree", result)
+        return payload
+
+    def _invoke_pause_operation(self, args):
+        try:
+            result = self.handler.pause_operation(args.operation_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "PauseOperation")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorPauseOperationResult, _write_oa_job_operator_pause_operation_result, _read_oa_job_operator_pause_operation_result, "OperatorIntent", result)
+        return payload
+
+    def _invoke_resume_operation(self, args):
+        try:
+            result = self.handler.resume_operation(args.operation_id)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "ResumeOperation")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorResumeOperationResult, _write_oa_job_operator_resume_operation_result, _read_oa_job_operator_resume_operation_result, "OperatorIntent", result)
+        return payload
+
+    def _invoke_observe_account_inventory(self, args):
+        try:
+            result = self.handler.observe_account_inventory(args.after, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.job/operator@1", "ObserveAccountInventory")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_JobOperatorObserveAccountInventoryResult, _write_oa_job_operator_observe_account_inventory_result, _read_oa_job_operator_observe_account_inventory_result, "InventoryObservation", result)
+        return payload
+
+
+def new_idempotency_key():
+    """A fresh key for the keyed methods of abstraction.job/acceptance@1: 32 base64url characters from 24 random bytes.
+
+    Keep the key to retry the same request; a new operation needs a new key."""
+    import base64
+    import secrets
+    nonce = base64.urlsafe_b64encode(secrets.token_bytes(24)).decode("ascii").rstrip("=")
+    return nonce
 
 
 _NAMED_IMPORTED = {}
@@ -4248,10 +7899,14 @@ _NAMED_IMPORTED = {}
 _NAMED_RECORDS = {
     "RequestIdentity": (RequestIdentity, [("key", "string", "never"), ("history_epoch", "string", "never"), ("attempt", "i64", "zero"), ]),
     "Submission": (Submission, [("identity", "RequestIdentity", "never"), ("kind", "string", "never"), ("spec", "binary", "never"), ("required_guarantees", "list<string>", "never"), ("label", "string", "absent"), ]),
+    "SubmissionWithExtensions": (SubmissionWithExtensions, [("submission", "Submission", "never"), ("extensions", "map<string,json>", "zero"), ]),
     "Receipt": (Receipt, [("identity", "RequestIdentity", "never"), ("logical_owner", "string", "never"), ("operation_id", "string", "never"), ("accepted_guarantees", "list<string>", "never"), ("history_retention_ms", "i64", "never"), ]),
     "AcceptanceResult": (AcceptanceResult, [("outcome", "enum", "never"), ("receipt", "Receipt", "absent"), ("reason", "string", "never"), ]),
     "HistoryWindow": (HistoryWindow, [("logical_owner", "string", "never"), ("history_epoch", "string", "never"), ("minimum_retention_ms", "i64", "never"), ("result_retention_ms", "i64", "zero"), ]),
     "CancellationResult": (CancellationResult, [("outcome", "enum", "never"), ]),
+    "SetMember": (SetMember, [("submission", "Submission", "never"), ("parent", "string", "zero"), ("after", "list<string>", "zero"), ("on", "enum", "zero"), ("extensions", "map<string,json>", "zero"), ]),
+    "JobSet": (JobSet, [("members", "list<SetMember>", "never"), ("group", "bool", "zero"), ("label", "string", "absent"), ]),
+    "SetAcceptance": (SetAcceptance, [("outcome", "enum", "never"), ("receipts", "list<Receipt>", "never"), ("reason", "string", "never"), ("group", "string", "zero"), ]),
     "WorkProgress": (WorkProgress, [("done", "i64", "never"), ("total", "i64", "never"), ]),
     "WorkFailure": (WorkFailure, [("classification", "enum", "never"), ("message", "string", "never"), ("cause", "enum", "zero"), ]),
     "OperationSnapshot": (OperationSnapshot, [("receipt", "Receipt", "never"), ("state", "enum", "never"), ("progress", "WorkProgress", "never"), ("cancellation_requested", "bool", "never"), ("failure", "WorkFailure", "absent"), ("label", "string", "absent"), ("label_derived", "bool", "zero"), ("waiting", "string", "zero"), ]),
@@ -4260,8 +7915,14 @@ _NAMED_RECORDS = {
     "ResultRead": (ResultRead, [("outcome", "enum", "never"), ("chunk", "ResultChunk", "absent"), ]),
     "ResultLink": (ResultLink, [("outcome", "enum", "never"), ("receipt", "Receipt", "absent"), ("size", "i64", "never"), ]),
     "WorkObservation": (WorkObservation, [("outcome", "enum", "never"), ("next", "string", "never"), ("snapshot", "OperationSnapshot", "absent"), ("mechanism", "enum", "never"), ]),
+    "TreeNode": (TreeNode, [("snapshot", "OperationSnapshot", "never"), ("parent", "string", "never"), ("group", "string", "zero"), ("depth", "i64", "never"), ]),
+    "WorkTree": (WorkTree, [("outcome", "enum", "never"), ("progress", "WorkProgress", "never"), ("nodes", "list<TreeNode>", "never"), ("complete", "bool", "never"), ]),
     "InventoryPage": (InventoryPage, [("outcome", "enum", "never"), ("snapshots", "list<OperationSnapshot>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
+    "InventoryObservation": (InventoryObservation, [("outcome", "enum", "never"), ("next", "string", "never"), ]),
     "OperatorCancellation": (OperatorCancellation, [("outcome", "enum", "never"), ]),
+    "OperatorIntent": (OperatorIntent, [("outcome", "enum", "never"), ]),
+    "WorkUnit": (WorkUnit, [("head", "string", "never"), ("group", "bool", "never"), ("state", "enum", "never"), ("progress", "WorkProgress", "never"), ("operations", "i64", "never"), ("complete", "bool", "never"), ("cancellation_requested", "bool", "never"), ("label", "string", "absent"), ("waiting", "string", "zero"), ("failure", "WorkFailure", "absent"), ]),
+    "WorkUnitPage": (WorkUnitPage, [("outcome", "enum", "never"), ("units", "list<WorkUnit>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
 }
 
 
@@ -4324,6 +7985,10 @@ def _check_submission(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("Submission", v, depth, min(limit, _DEPTH_LIMIT))
 
 
+def _check_submission_with_extensions(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SubmissionWithExtensions", v, depth, min(limit, _DEPTH_LIMIT))
+
+
 def _check_receipt(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("Receipt", v, depth, min(limit, _DEPTH_LIMIT))
 
@@ -4338,6 +8003,18 @@ def _check_history_window(v, depth=0, limit=_DEPTH_LIMIT):
 
 def _check_cancellation_result(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("CancellationResult", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_set_member(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SetMember", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_job_set(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("JobSet", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_set_acceptance(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("SetAcceptance", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _check_work_progress(v, depth=0, limit=_DEPTH_LIMIT):
@@ -4372,12 +8049,36 @@ def _check_work_observation(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("WorkObservation", v, depth, min(limit, _DEPTH_LIMIT))
 
 
+def _check_tree_node(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("TreeNode", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_work_tree(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("WorkTree", v, depth, min(limit, _DEPTH_LIMIT))
+
+
 def _check_inventory_page(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("InventoryPage", v, depth, min(limit, _DEPTH_LIMIT))
 
 
+def _check_inventory_observation(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("InventoryObservation", v, depth, min(limit, _DEPTH_LIMIT))
+
+
 def _check_operator_cancellation(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("OperatorCancellation", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_operator_intent(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("OperatorIntent", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_work_unit(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("WorkUnit", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_work_unit_page(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("WorkUnitPage", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _decode_request_identity_at(data, depth, limit):
@@ -4442,6 +8143,41 @@ def encode_submission(v):
 
 def decode_submission(data):
     v, n = _decode_submission_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_submission_with_extensions_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_submission_with_extensions(r)
+    return v, r.pos
+
+
+def _encode_submission_with_extensions_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_submission_with_extensions(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_submission_with_extensions(out, v, depth)
+    _decode_submission_with_extensions_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_submission_with_extensions(v):
+    return _encode_submission_with_extensions_at(v, 0) + "\n".encode()
+
+
+def decode_submission_with_extensions(data):
+    v, n = _decode_submission_with_extensions_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()
@@ -4582,6 +8318,111 @@ def encode_cancellation_result(v):
 
 def decode_cancellation_result(data):
     v, n = _decode_cancellation_result_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_set_member_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_set_member(r)
+    return v, r.pos
+
+
+def _encode_set_member_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_set_member(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_set_member(out, v, depth)
+    _decode_set_member_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_set_member(v):
+    return _encode_set_member_at(v, 0) + "\n".encode()
+
+
+def decode_set_member(data):
+    v, n = _decode_set_member_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_job_set_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_job_set(r)
+    return v, r.pos
+
+
+def _encode_job_set_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_job_set(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_job_set(out, v, depth)
+    _decode_job_set_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_job_set(v):
+    return _encode_job_set_at(v, 0) + "\n".encode()
+
+
+def decode_job_set(data):
+    v, n = _decode_job_set_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_set_acceptance_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_set_acceptance(r)
+    return v, r.pos
+
+
+def _encode_set_acceptance_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_set_acceptance(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_set_acceptance(out, v, depth)
+    _decode_set_acceptance_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_set_acceptance(v):
+    return _encode_set_acceptance_at(v, 0) + "\n".encode()
+
+
+def decode_set_acceptance(data):
+    v, n = _decode_set_acceptance_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()
@@ -4870,6 +8711,76 @@ def decode_work_observation(data):
     return v
 
 
+def _decode_tree_node_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_tree_node(r)
+    return v, r.pos
+
+
+def _encode_tree_node_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_tree_node(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_tree_node(out, v, depth)
+    _decode_tree_node_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_tree_node(v):
+    return _encode_tree_node_at(v, 0) + "\n".encode()
+
+
+def decode_tree_node(data):
+    v, n = _decode_tree_node_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_work_tree_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_work_tree(r)
+    return v, r.pos
+
+
+def _encode_work_tree_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_work_tree(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_work_tree(out, v, depth)
+    _decode_work_tree_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_work_tree(v):
+    return _encode_work_tree_at(v, 0) + "\n".encode()
+
+
+def decode_work_tree(data):
+    v, n = _decode_work_tree_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
 def _decode_inventory_page_at(data, depth, limit):
     r = _Reader(bytes(data))
     if depth < 0 or limit < 1:
@@ -4905,6 +8816,41 @@ def decode_inventory_page(data):
     return v
 
 
+def _decode_inventory_observation_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_inventory_observation(r)
+    return v, r.pos
+
+
+def _encode_inventory_observation_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_inventory_observation(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_inventory_observation(out, v, depth)
+    _decode_inventory_observation_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_inventory_observation(v):
+    return _encode_inventory_observation_at(v, 0) + "\n".encode()
+
+
+def decode_inventory_observation(data):
+    v, n = _decode_inventory_observation_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
 def _decode_operator_cancellation_at(data, depth, limit):
     r = _Reader(bytes(data))
     if depth < 0 or limit < 1:
@@ -4932,6 +8878,111 @@ def encode_operator_cancellation(v):
 
 def decode_operator_cancellation(data):
     v, n = _decode_operator_cancellation_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_operator_intent_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_operator_intent(r)
+    return v, r.pos
+
+
+def _encode_operator_intent_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_operator_intent(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_operator_intent(out, v, depth)
+    _decode_operator_intent_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_operator_intent(v):
+    return _encode_operator_intent_at(v, 0) + "\n".encode()
+
+
+def decode_operator_intent(data):
+    v, n = _decode_operator_intent_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_work_unit_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_work_unit(r)
+    return v, r.pos
+
+
+def _encode_work_unit_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_work_unit(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_work_unit(out, v, depth)
+    _decode_work_unit_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_work_unit(v):
+    return _encode_work_unit_at(v, 0) + "\n".encode()
+
+
+def decode_work_unit(data):
+    v, n = _decode_work_unit_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_work_unit_page_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_work_unit_page(r)
+    return v, r.pos
+
+
+def _encode_work_unit_page_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_work_unit_page(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_work_unit_page(out, v, depth)
+    _decode_work_unit_page_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_work_unit_page(v):
+    return _encode_work_unit_page_at(v, 0) + "\n".encode()
+
+
+def decode_work_unit_page(data):
+    v, n = _decode_work_unit_page_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()

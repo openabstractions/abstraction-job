@@ -14,14 +14,16 @@
         "action": "abstraction.job/acceptance.cancel",
         "owner_contract": "abstraction.job/operator@1",
         "operations": [
-          "abstraction.job/operator@1#CancelOperation"
+          "abstraction.job/operator@1#CancelOperation",
+          "abstraction.job/operator@1#PauseOperation",
+          "abstraction.job/operator@1#ResumeOperation"
         ],
         "resource_profile": "abstraction.rights/legacy-exact-string@1",
         "resource_type": "string (legacy exact resource)",
         "enforced_by": [
           "abstraction.job/operator@1"
         ],
-        "disclosure": "Request cross-program cancellation.",
+        "disclosure": "Request cross-program cancellation, pause or resume.",
         "lifecycle": "Any operation in receiving account.",
         "first_use": "none",
         "served": true
@@ -62,7 +64,10 @@
         "action": "abstraction.job/inventory.read",
         "owner_contract": "abstraction.job/operator@1",
         "operations": [
-          "abstraction.job/operator@1#ListAccountWork"
+          "abstraction.job/operator@1#ListAccountWork",
+          "abstraction.job/operator@1#ListAccountUnits",
+          "abstraction.job/operator@1#ReadAccountUnit",
+          "abstraction.job/operator@1#ObserveAccountInventory"
         ],
         "resource_profile": "abstraction.rights/legacy-exact-string@1",
         "resource_type": "string (legacy exact resource)",

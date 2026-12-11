@@ -1,6 +1,7 @@
 package acceptanceprovider
 
 import (
+	"context"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -20,17 +21,17 @@ type questionExecutor struct {
 	bindings *[]Binding
 }
 
-func (e questionExecutor) CheckAdmission(scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
+func (e questionExecutor) CheckAdmission(_ context.Context, scope, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
 	*e.full++
 	return api.AcceptanceOutcomeInvalid, "credential:unknown:hf host:router:no_host"
 }
 
-func (e questionExecutor) CheckSubjectAdmission(binding Binding, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
+func (e questionExecutor) CheckSubjectAdmission(_ context.Context, binding Binding, kind string, spec []byte, required []string) (api.AcceptanceOutcome, string) {
 	*e.full++
 	return api.AcceptanceOutcomeInvalid, "credential:unknown:hf host:router:no_host"
 }
 
-func (e questionExecutor) AdmissionQuestions(binding Binding, kind string, spec []byte, required []string) []string {
+func (e questionExecutor) AdmissionQuestions(_ context.Context, binding Binding, kind string, spec []byte, required []string) []string {
 	*e.asked++
 	*e.bindings = append(*e.bindings, binding)
 	return slices.Clone(e.ids)

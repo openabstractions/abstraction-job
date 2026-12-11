@@ -41,7 +41,22 @@ func (e collectingExecutor) PrepareLegacy(id, kind string, spec []byte, _ []stri
 
 var collectionTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
+// collectionFixture is an operation in state whose complete result was
+// delivered once by LinkResult and whose other name is gone again.
 func collectionFixture(t *testing.T, state job.State) *linkFixture {
+	t.Helper()
+	f := unlinkedCollectionFixture(t, state)
+	if state == job.StateComplete {
+		if err := f.p.recordResultLinked(f.local.Scope, f.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// unlinkedCollectionFixture is an operation in state whose result LinkResult
+// never gave another name.
+func unlinkedCollectionFixture(t *testing.T, state job.State) *linkFixture {
 	t.Helper()
 	f := newLinkFixture(t, true)
 	f.p.executor = collectingExecutor{f.p.executor.(linkExecutor)}
@@ -121,6 +136,8 @@ func TestCollectTmpLegacyOriginPreservesCanonicalLookingResult(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// This fixture presents a migrated journal to a fresh index.
+	f.p.unindexJournal(path, &retained)
 	if err := f.p.indexJournal(path, &retained); err != nil {
 		t.Fatal(err)
 	}
@@ -130,22 +147,142 @@ func TestCollectTmpLegacyOriginPreservesCanonicalLookingResult(t *testing.T) {
 	requireKept(t, f.result)
 }
 
+// A result LinkResult gave a staged name stays, with no problem reported and
+// no loss recorded, while that name exists, and goes once it is removed.
 func TestCollectTmpLinkResultAliasHoldsUntilRemoved(t *testing.T) {
-	f := collectionFixture(t, job.StateComplete)
+	f := unlinkedCollectionFixture(t, job.StateComplete)
 	alias := filepath.Join(t.TempDir(), "provider-model")
 	if linked := f.link(t, f.local, alias); linked.Outcome != api.LinkOutcomeLinked {
 		t.Fatal(linked)
 	}
-	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(100*24*time.Hour), time.Hour); err == nil || len(removed) != 0 {
-		t.Fatal("aliased result was collected", removed, err)
+	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(100*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal("aliased result was collected or reported", removed, err)
 	}
 	requireKept(t, f.result)
+	if f.p.resultLost(f.local.Scope, f.id) {
+		t.Fatal("an aliased result was recorded lost")
+	}
 	if err := os.Remove(alias); err != nil {
 		t.Fatal(err)
 	}
 	if removed := collectFixture(t, f, 100*24*time.Hour, time.Hour); len(removed) != 1 {
 		t.Fatal(removed)
 	}
+	if !f.p.resultLost(f.local.Scope, f.id) {
+		t.Fatal("collection did not record result loss")
+	}
+}
+
+// A complete result no caller ever linked stays at any age: its caller may
+// fetch it later, and a finished member of an open group cannot be linked
+// before the group commits.
+func TestCollectTmpKeepsNeverLinkedResult(t *testing.T) {
+	f := unlinkedCollectionFixture(t, job.StateComplete)
+	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal(removed, err)
+	}
+	requireKept(t, f.result)
+	if f.p.resultLost(f.local.Scope, f.id) {
+		t.Fatal("a never-linked result was recorded lost")
+	}
+}
+
+// A finished member of a group that has not committed reads as running,
+// cannot be linked, and keeps its result at any age.
+func TestCollectTmpKeepsOpenGroupMemberResult(t *testing.T) {
+	f := newLinkFixture(t, false)
+	f.p.executor = collectingExecutor{f.p.executor.(linkExecutor)}
+	set := api.JobSet{Group: true, Members: []api.SetMember{member(f.p, "g1", `{"file":"g1"}`), member(f.p, "g2", `{"file":"g2"}`)}}
+	v := submitSet(t, f.p.BindBinding(f.local), set)
+	done := v.Receipts[0]
+	result := filepath.Join(f.p.root, "results", done.OperationID)
+	if err := os.MkdirAll(filepath.Dir(result), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(result, []byte("finished member"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finish(t, f.p, done.OperationID, job.StateComplete)
+	f.p.treePass(context.Background())
+	if s := observe(t, f.p, f.local.Scope, done); s.State != api.WorkStateRunning {
+		t.Fatalf("an open group's member is visible: %+v", s)
+	}
+	linked, err := f.p.BindOperationsBinding(f.local).LinkResult(done.Identity, filepath.Join(t.TempDir(), "member"))
+	if err != nil || linked.Outcome != api.LinkOutcomeNotReady {
+		t.Fatal(linked, err)
+	}
+	// Even a name made beside the provider gives an open group's member no
+	// mark, so the result stays after that name is gone.
+	alias := filepath.Join(t.TempDir(), "member-alias")
+	if err := os.Link(result, alias); err != nil {
+		t.Skip("hard-link fixture unavailable", err)
+	}
+	if removed, err := f.p.CollectTmp(context.Background(), time.Now().Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal(removed, err)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := f.p.CollectTmp(context.Background(), time.Now().Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal(removed, err)
+	}
+	requireKept(t, result)
+}
+
+// A result linked before LinkResult recorded marks has another name and no
+// mark. A pass records the mark, keeps the result while that name exists,
+// and a later pass frees it once the name is gone.
+func TestCollectTmpMarksResultLinkedBeforeTheMark(t *testing.T) {
+	f := unlinkedCollectionFixture(t, job.StateComplete)
+	alias := filepath.Join(t.TempDir(), "staged-before-the-mark")
+	if err := os.Link(f.result, alias); err != nil {
+		t.Skip("hard-link fixture unavailable", err)
+	}
+	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(100*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal(removed, err)
+	}
+	requireKept(t, f.result)
+	if j, _, err := f.p.readJournal(f.local.Scope, f.id); err != nil || j == nil || !j.ResultLinked || j.ResultLost {
+		t.Fatalf("the pass did not record the earlier link: %+v %v", j, err)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if removed := collectFixture(t, f, 100*24*time.Hour, time.Hour); len(removed) != 1 {
+		t.Fatal(removed)
+	}
+}
+
+// A never-linked result whose names cannot be counted stays unmarked, and
+// the pass reports no problem for it.
+func TestCollectTmpUnreadableUnmarkedResultIsNoProblem(t *testing.T) {
+	f := unlinkedCollectionFixture(t, job.StateComplete)
+	prior := tmpLinkCount
+	tmpLinkCount = func(fileid.FileID) int { return 0 }
+	defer func() { tmpLinkCount = prior }()
+	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal(removed, err)
+	}
+	requireKept(t, f.result)
+	if j, _, err := f.p.readJournal(f.local.Scope, f.id); err != nil || j == nil || j.ResultLinked {
+		t.Fatalf("an unread count marked the result: %+v %v", j, err)
+	}
+}
+
+// A refused link leaves no mark, and its result stays.
+func TestCollectTmpRefusedLinkLeavesResult(t *testing.T) {
+	f := unlinkedCollectionFixture(t, job.StateComplete)
+	taken := filepath.Join(t.TempDir(), "provider-model")
+	if err := os.WriteFile(taken, []byte("caller file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if linked := f.link(t, f.local, taken); linked.Outcome != api.LinkOutcomeExists {
+		t.Fatal(linked)
+	}
+	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
+		t.Fatal(removed, err)
+	}
+	requireKept(t, f.result)
 }
 
 func TestCollectTmpUnfinishedPartialSurvivesAnyLeaseAge(t *testing.T) {
@@ -381,8 +518,11 @@ func TestCollectTmpWaitsForLinkResultAndRechecksAlias(t *testing.T) {
 	if answer := <-linked; answer.Outcome != api.LinkOutcomeLinked {
 		t.Fatal(answer)
 	}
-	if err := <-collected; err == nil {
-		t.Fatal("collection did not recheck the new alias")
+	if err := <-collected; err != nil {
+		t.Fatal(err)
 	}
 	requireKept(t, f.result)
+	if f.p.resultLost(f.local.Scope, f.id) {
+		t.Fatal("collection did not recheck the new alias")
+	}
 }

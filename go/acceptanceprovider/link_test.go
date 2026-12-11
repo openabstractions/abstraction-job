@@ -139,6 +139,26 @@ func TestLinkResultMakesASecondNameForTheSameFile(t *testing.T) {
 	}
 }
 
+// JOB-A17, provider kit INF-MP16: the provider tells its host of each name
+// LinkResult made, naming the result file and the destination, and of no
+// refused link.
+func TestLinkResultTellsTheHostOfEachName(t *testing.T) {
+	f := newLinkFixture(t, true)
+	var heard []ResultLinked
+	f.p.SetResultLinked(func(l ResultLinked) { heard = append(heard, l) })
+	destination := filepath.Join(t.TempDir(), "model.safetensors")
+	if r := f.link(t, f.local, destination); r.Outcome != api.LinkOutcomeLinked {
+		t.Fatalf("link %+v", r)
+	}
+	if again := f.link(t, f.local, destination); again.Outcome != api.LinkOutcomeExists {
+		t.Fatalf("relink %+v", again)
+	}
+	if len(heard) != 1 || heard[0].Destination != destination || heard[0].Operation != f.receipt.OperationID {
+		t.Fatalf("heard %+v", heard)
+	}
+	requireSameLinkedFile(t, heard[0].Source, destination)
+}
+
 // The held-parent effect keeps canonical ownership and the original receipt
 // when a native application's executable changes between versions.
 func TestLinkResultCanonicalNativeVersionKeepsOriginalReceipt(t *testing.T) {

@@ -19,65 +19,94 @@ const listSettle = 5 * time.Second
 // times; tests move it.
 var listNow = time.Now
 
-// listCache keeps the last decoded copy of each record List read, keyed by
-// the size and write time its directory entry showed before the read. Every
-// write replaces the record file through cas, which gives it a new write
-// time, so an unchanged entry names the bytes already decoded. Watchers and
-// sweeps list the store every second; with this cache an idle store costs
-// one directory listing per List instead of one open, read and decode per
-// record.
+// listCache retains the decoded record under the held file's identity and
+// change stamp. Directory replacement or source recovery fences all rows.
 type listCache struct {
-	mu   sync.Mutex
-	rows map[string]listRow
+	mu         sync.Mutex
+	rows       map[string]listRow
+	directory  os.FileInfo
+	hub        *changeHub
+	generation uint64
+	epoch      uint64
+	started    uint64
+	adopted    uint64
 }
 
 type listRow struct {
-	size    int64
-	modTime time.Time
-	record  *Record // never handed out; List returns clones
+	fileStamp string
+	record    *Record // never handed out; List returns clones
+	stamp     recordStamp
 }
 
-// cached answers a clone of the record whose directory entry still shows
-// size and modTime, when that write time settled before now.
-func (c *listCache) cached(id string, info os.FileInfo, now time.Time) *Record {
-	if info == nil || now.Sub(info.ModTime()) < listSettle {
-		return nil
-	}
+func (c *listCache) start() uint64 {
 	c.mu.Lock()
-	row, ok := c.rows[id]
-	c.mu.Unlock()
-	if !ok || row.size != info.Size() || !row.modTime.Equal(info.ModTime()) {
-		return nil
-	}
-	return row.record.clone()
+	defer c.mu.Unlock()
+	c.started++
+	return c.started
 }
 
-// remember keeps a clone of r under the directory entry seen before it was
-// read, when that write time had settled at now, taken before the listing.
-// A later write then carries a write time past the settle window and a
-// different entry, and the next List reads again. A record still inside the
-// window stays uncached: a same-size rewrite in the same timestamp tick
-// would otherwise keep this copy under the entry of the newer bytes.
-func (c *listCache) remember(id string, info os.FileInfo, r *Record, now time.Time) {
-	if info == nil || now.Sub(info.ModTime()) < listSettle {
-		return
+func (c *listCache) begin(order uint64, read changeRead, directory os.FileInfo) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if order < c.adopted || c.hub == read.hub && read.cacheGeneration < c.generation {
+		return 0
+	}
+	c.adopted = order
+	if c.directory == nil || !os.SameFile(c.directory, directory) || c.hub != read.hub || c.generation != read.cacheGeneration {
+		c.rows = nil
+		c.directory, c.hub, c.generation = directory, read.hub, read.cacheGeneration
+		c.epoch++
+	}
+	return c.epoch
+}
+
+func (c *listCache) cached(order, epoch uint64, id, fileStamp string) (*Record, recordStamp) {
+	if fileStamp == "" {
+		return nil, recordStamp{}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	row, ok := c.rows[id]
+	if epoch == 0 || epoch != c.epoch || order != c.adopted || !ok || row.fileStamp != fileStamp {
+		return nil, recordStamp{}
+	}
+	return row.record.clone(), row.stamp
+}
+
+// remember accepts a settled stamp checked on the same handle before and
+// after its bytes were read.
+func (c *listCache) remember(order, epoch uint64, id, fileStamp string, r *Record, stamp recordStamp) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if epoch == 0 || epoch != c.epoch || order != c.adopted {
+		return
+	}
 	if c.rows == nil {
 		c.rows = map[string]listRow{}
 	}
-	c.rows[id] = listRow{size: info.Size(), modTime: info.ModTime(), record: r.clone()}
+	c.rows[id] = listRow{fileStamp: fileStamp, record: r.clone(), stamp: stamp}
 }
 
 // keep drops the rows of records no longer listed.
-func (c *listCache) keep(listed map[string]bool) {
+func (c *listCache) keep(order, epoch uint64, listed []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if epoch == 0 || epoch != c.epoch || order != c.adopted {
+		return
+	}
 	for id := range c.rows {
-		if !listed[id] {
+		if _, found := slices.BinarySearch(listed, id); !found {
 			delete(c.rows, id)
 		}
+	}
+}
+
+func (c *listCache) recordRead(id string, stamp recordStamp, missing bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if row, ok := c.rows[id]; ok && (missing || row.stamp != stamp) {
+		delete(c.rows, id)
+		c.epoch++
 	}
 }
 

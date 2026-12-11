@@ -5,6 +5,7 @@
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 
@@ -34,13 +35,16 @@ export interface CancellationResult {
   outcome: CancellationOutcome;
 }
 
+export type DependencyOn = (typeof DependencyOn)[keyof typeof DependencyOn];
+export declare const DependencyOn: Readonly<{ Complete: "complete"; Terminal: "terminal" }>;
+
 export declare class DispatchError extends Error {
   constructor(code: string);
   code: string;
 }
 
 export type FailureCause = (typeof FailureCause)[keyof typeof FailureCause];
-export declare const FailureCause: Readonly<{ Other: "other"; DigestMismatch: "digest_mismatch"; Oversize: "oversize"; ShortTransfer: "short_transfer"; Unauthorized: "unauthorized"; NotFound: "not_found"; Refused: "refused"; ServerError: "server_error"; Transport: "transport"; ResultLost: "result_lost"; Credential: "credential" }>;
+export declare const FailureCause: Readonly<{ Other: "other"; DigestMismatch: "digest_mismatch"; Oversize: "oversize"; ShortTransfer: "short_transfer"; Unauthorized: "unauthorized"; NotFound: "not_found"; Refused: "refused"; ServerError: "server_error"; Transport: "transport"; ResultLost: "result_lost"; Credential: "credential"; Dependency: "dependency" }>;
 
 export type FailureClass = (typeof FailureClass)[keyof typeof FailureClass];
 export declare const FailureClass: Readonly<{ Retryable: "retryable"; Permanent: "permanent"; Unknown: "unknown" }>;
@@ -57,6 +61,19 @@ export interface HistoryWindow {
   minimumRetentionMs: bigint;
   resultRetentionMs: bigint;
 }
+
+// Signal-only inventory invalidation (JOB-N4). Changed and unchanged carry the
+// next cursor; an empty after answers changed at once with the current cursor.
+// Gap carries the supplied cursor; restart with an empty after. Forbidden,
+// unavailable and invalid carry an empty next. It carries no records: the
+// caller reads again through the inventory list it invalidates.
+export interface InventoryObservation {
+  outcome: InventoryObservationOutcome;
+  next: string;
+}
+
+export type InventoryObservationOutcome = (typeof InventoryObservationOutcome)[keyof typeof InventoryObservationOutcome];
+export declare const InventoryObservationOutcome: Readonly<{ Changed: "changed"; Unchanged: "unchanged"; Gap: "gap"; Forbidden: "forbidden"; Unavailable: "unavailable"; Invalid: "invalid" }>;
 
 export type InventoryOutcome = (typeof InventoryOutcome)[keyof typeof InventoryOutcome];
 export declare const InventoryOutcome: Readonly<{ Page: "page"; Gap: "gap"; Forbidden: "forbidden"; Invalid: "invalid"; Unavailable: "unavailable" }>;
@@ -80,6 +97,9 @@ export declare class JobInventoryClient {
   constructor(transport: FrameTransport);
   /** List only the authenticated acceptance scope. Empty cursor starts a bounded enumeration; limit is 1..64 snapshots. Opaque cursors are bound to this provider instance and caller. Sessions expire after 30 seconds idle and restart yields gap; at most 32 sessions exist. Each call scans at most 256 directory entries and 16MiB provider bytes, with a 512KiB compact-JSON snapshot accounting budget (frame encoding overhead is additional). Empty scan pages still advance. Repeating the latest input cursor with the same limit replays its page; older cursors return gap. A lost initial empty-cursor reply can be restarted explicitly; no global scan or cross-caller authority is implied. Partial reads may return unavailable rather than falsely complete. No subscription or retention protocol is supplied. */
   listWork(cursor: string, limit: bigint): Promise<InventoryPage>;
+  /** Wait at most 30000ms for a change ListWork would answer differently for the authenticated acceptance scope, through the job store's change events and watch.Gate (JOB-N4). Authorization is ListWork's, rechecked after every read and wake. Provider restart or a foreign scope cursor gives gap. Cancellation ends only this read. An earlier inventory@1 provider answers unknown_method. */
+  observeInventory(after: string, waitMs: bigint): Promise<InventoryObservation>;
+  observeInventoryPages(after: string, waitMs: bigint): AsyncIterableIterator<InventoryObservation>;
 }
 
 export declare const JobInventoryService: Readonly<{ wireName: "abstraction.job/inventory@1"; Client: typeof JobInventoryClient }>;
@@ -91,18 +111,45 @@ export declare class JobOperatorClient {
   listAccountWork(cursor: string, limit: bigint): Promise<InventoryPage>;
   /** Record cancellation intent on the operation with this receipt operation id, whichever scope accepted it. The id is 1..128 bytes of lowercase ASCII letters, digits and '-'. Each call is decided by the rule abstraction.job/acceptance.cancel on abstraction.job/acceptance@1 (JOB-A13). The intent records the caller's scope. Observe the operation through its submitter or ListAccountWork for its terminal state. */
   cancelOperation(operationId: string): Promise<OperatorCancellation>;
+  /** List the units of accepted work of every caller scope of this provider, one entry per unit at its head, under ListAccountWork's limit, session, replay and gap rules; limit is 1..64 units. A cursor is bound to the caller and to this listing: it never continues ListWork or ListAccountWork, and theirs never continue it. Each call reads at most 256 records, counting every node of every unit it reports; a page ends at a unit boundary, and its first unit is always reported. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read (JOB-Y10). An earlier operator@1 provider answers unknown_method. */
+  listAccountUnits(cursor: string, limit: bigint): Promise<WorkUnitPage>;
+  /** Observe the unit holding this operation id, under CancelOperation's id rules: its nodes depth first, at most 256, with the unit's rolled-up progress. In a group unit the members are depth 0, in operation id order, each followed by its descendants. A malformed id is invalid; an id the provider does not hold is unknown. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read, so a refused caller learns nothing about the id (JOB-Y10). An earlier operator@1 provider answers unknown_method. */
+  readAccountUnit(operationId: string): Promise<WorkTree>;
+  /** Record pause intent on the operation with this id and on what CancelOperation reaches from it inside its unit: its unfinished descendants, and for a group member the group's unfinished members (JOB-Y9). Intent lands only on operations whose kind honours pause; cancel intent is kept. The id follows CancelOperation's rules. Each call is decided by the rule abstraction.job/acceptance.cancel on abstraction.job/acceptance@1 before any record is read, and the intent records the caller's scope (JOB-A21). An earlier operator@1 provider answers unknown_method. */
+  pauseOperation(operationId: string): Promise<OperatorIntent>;
+  /** Record run intent on what PauseOperation reaches from this id, under its rules and its rule abstraction.job/acceptance.cancel (JOB-A21). An earlier operator@1 provider answers unknown_method. */
+  resumeOperation(operationId: string): Promise<OperatorIntent>;
+  /** Wait at most 30000ms for a change ListAccountWork or ListAccountUnits would answer differently, through the job store's change events and watch.Gate (JOB-N4). Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read, and the decision is rechecked after every read and wake. Provider restart or a foreign caller cursor gives gap. Cancellation ends only this read. An earlier operator@1 provider answers unknown_method. */
+  observeAccountInventory(after: string, waitMs: bigint): Promise<InventoryObservation>;
+  observeAccountInventoryPages(after: string, waitMs: bigint): AsyncIterableIterator<InventoryObservation>;
 }
 
 export declare const JobOperatorService: Readonly<{ wireName: "abstraction.job/operator@1"; Client: typeof JobOperatorClient }>;
+
+// Group true makes every member one group: members succeed or fail together,
+// and each member's output stays staged until every member is complete
+// (JOB-Y5). Label is the group's display text, 1 to 256 UTF-8 bytes after
+// trimming on one line; an empty label is absent, and an invalid one makes
+// SubmitSet invalid. It is stored once at acceptance and is outside replay
+// equality; a set without a group drops it (JOB-Y11).
+export interface JobSet {
+  members: SetMember[];
+  group: boolean;
+  label: string;
+}
 
 // JsonRecords maps each record name toJson and fromJson take to its type.
 export interface JsonRecords {
   RequestIdentity: RequestIdentity;
   Submission: Submission;
+  SubmissionWithExtensions: SubmissionWithExtensions;
   Receipt: Receipt;
   AcceptanceResult: AcceptanceResult;
   HistoryWindow: HistoryWindow;
   CancellationResult: CancellationResult;
+  SetMember: SetMember;
+  JobSet: JobSet;
+  SetAcceptance: SetAcceptance;
   WorkProgress: WorkProgress;
   WorkFailure: WorkFailure;
   OperationSnapshot: OperationSnapshot;
@@ -111,8 +158,14 @@ export interface JsonRecords {
   ResultRead: ResultRead;
   ResultLink: ResultLink;
   WorkObservation: WorkObservation;
+  TreeNode: TreeNode;
+  WorkTree: WorkTree;
   InventoryPage: InventoryPage;
+  InventoryObservation: InventoryObservation;
   OperatorCancellation: OperatorCancellation;
+  OperatorIntent: OperatorIntent;
+  WorkUnit: WorkUnit;
+  WorkUnitPage: WorkUnitPage;
 }
 
 export type LinkOutcome = (typeof LinkOutcome)[keyof typeof LinkOutcome];
@@ -143,6 +196,13 @@ export declare class OperationControlClient {
   readResult(identity: RequestIdentity, offset: bigint, maxBytes: bigint): Promise<ResultRead>;
   /** Hard-link a complete result to destination for a local caller on this machine, under the caller's own authority to create that path, and never copy it. Destination is an absolute clean path of 1..4096 bytes whose parent directory exists, outside the provider's own root, and that does not exist yet. This call never seals an absent identity (JOB-A17). */
   linkResult(identity: RequestIdentity, destination: string): Promise<ResultLink>;
+  /** List the direct children of the caller's own operation, at most 64 per page, ordered by operation id. Empty cursor starts; next is empty on the last page. Children of another scope are never listed (JOB-Y6). An earlier operations@1 provider answers unknown_method. */
+  children(parent: RequestIdentity, cursor: string): Promise<InventoryPage>;
+  /** Observe the caller's own operation with its descendants and their rolled-up progress (JOB-Y7). An earlier operations@1 provider answers unknown_method. */
+  tree(identity: RequestIdentity): Promise<WorkTree>;
+  /** FollowWork's form for the job's own state (JOB-N3): wait at most 30000ms for a change of the operation's state, lease owner or error. Progress alone and changes of descendants are no change. Recheck receiving authority after every read and wake. Provider restart gives gap; a foreign scope or identity cursor is forbidden. Cancellation ends only this read. An earlier operations@1 provider's unknown_method reads unsupported. */
+  followJob(identity: RequestIdentity, after: string, waitMs: bigint): Promise<WorkObservation>;
+  followJobPages(identity: RequestIdentity, after: string, waitMs: bigint): AsyncIterableIterator<WorkObservation>;
 }
 
 export declare const OperationControlService: Readonly<{ wireName: "abstraction.job/operations@1"; Client: typeof OperationControlClient }>;
@@ -180,6 +240,22 @@ export interface OperatorCancellation {
 export type OperatorCancellationOutcome = (typeof OperatorCancellationOutcome)[keyof typeof OperatorCancellationOutcome];
 export declare const OperatorCancellationOutcome: Readonly<{ Requested: "requested"; AlreadyTerminal: "already_terminal"; Unknown: "unknown"; Forbidden: "forbidden"; Invalid: "invalid"; Unavailable: "unavailable" }>;
 
+// Requested acknowledges intent recorded on every operation in reach whose kind
+// honours it, or intent already as asked; it is not stopped or moved effects.
+// Already_terminal: every operation in reach ended. Cancel_requested: an
+// operation in reach carries cancel intent, which is kept, and nothing was
+// recorded. Unsupported: no operation in reach has a kind that honours the
+// intent, and nothing was recorded. Unknown names no operation of this
+// provider. Invalid is a malformed operation id. Forbidden is an evaluated
+// refusal of the caller's rule. Unavailable records nothing because the
+// decision or the store could not be reached (JOB-A21).
+export interface OperatorIntent {
+  outcome: OperatorIntentOutcome;
+}
+
+export type OperatorIntentOutcome = (typeof OperatorIntentOutcome)[keyof typeof OperatorIntentOutcome];
+export declare const OperatorIntentOutcome: Readonly<{ Requested: "requested"; AlreadyTerminal: "already_terminal"; CancelRequested: "cancel_requested"; Unsupported: "unsupported"; Unknown: "unknown"; Forbidden: "forbidden"; Invalid: "invalid"; Unavailable: "unavailable" }>;
+
 // [Receipt](https://openabstractions.github.io/reference.html#concept-job.acceptance-receipt):
 // recoverable acceptance evidence. Retention is a minimum duration from
 // original acceptance, never renewed by replay. Expiry does not end work,
@@ -203,6 +279,10 @@ export declare class RecoverableAcceptanceClient {
   reconcile(identity: RequestIdentity): Promise<AcceptanceResult>;
   /** Authorized explicit work cancellation. Cancelling a transport wait is never this operation and never relinquishes accepted work ownership. */
   cancelWork(identity: RequestIdentity): Promise<CancellationResult>;
+  /** Admit every member or none (JOB-Y2). Each member is decided as Submit of its own kind and keeps its own request identity, receipt and observation. A replay of the same set returns the original receipts. An earlier acceptance@1 provider answers unknown_method. */
+  submitSet(jobSet: JobSet): Promise<SetAcceptance>;
+  /** Submit with the record extensions the kind declares (JOB-A20). Identity, equality, journal and receipt are Submit's: a Submit and a SubmitWithExtensions of one identity are one request. An earlier acceptance@1 provider answers unknown_method. */
+  submitWithExtensions(request: SubmissionWithExtensions): Promise<AcceptanceResult>;
 }
 
 export declare const RecoverableAcceptanceService: Readonly<{ wireName: "abstraction.job/acceptance@1"; Client: typeof RecoverableAcceptanceClient }>;
@@ -269,7 +349,31 @@ export declare class ServiceError extends Error {
 }
 
 export type ServiceErrorCode = (typeof ServiceErrorCode)[keyof typeof ServiceErrorCode];
-export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Forbidden: "forbidden" }>;
+export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Internal: "internal"; Forbidden: "forbidden" }>;
+
+// Accepted carries one receipt per member, in member order, and the group id
+// when the set formed a group; every other outcome carries no receipt and
+// admitted no member (JOB-Y2).
+export interface SetAcceptance {
+  outcome: AcceptanceOutcome;
+  receipts: Receipt[];
+  reason: string;
+  group: string;
+}
+
+// One submission of a set. Parent names the one operation this member is a
+// child of; each entry of after names an operation this member waits for. A
+// reference is an accepted operation id of the same caller scope, or member:N
+// for the set's Nth member, counted from one. On is complete, the default, or
+// terminal: with complete a failed or cancelled dependency fails this member
+// with cause dependency (JOB-Y3).
+export interface SetMember {
+  submission: Submission;
+  parent: string;
+  after: string[];
+  on: DependencyOn;
+  extensions: { [key: string]: string | Uint8Array };
+}
 
 // Opaque kind-specific specification bytes, not a second tagged job Record.
 // Equality includes kind, exact spec bytes and the set of required guarantees.
@@ -283,6 +387,23 @@ export interface Submission {
   spec: Uint8Array;
   requiredGuarantees: string[];
   label: string;
+}
+
+// A submission with the record extensions its kind declares settable at
+// submission, each value at most 1024 bytes encoded. Extensions are outside
+// equality and fixed at acceptance (JOB-A20).
+export interface SubmissionWithExtensions {
+  submission: Submission;
+  extensions: { [key: string]: string | Uint8Array };
+}
+
+// One operation of a tree. Parent is the parent's operation id, empty at the
+// root. Group is the operation's group id when it is a group member.
+export interface TreeNode {
+  snapshot: OperationSnapshot;
+  parent: string;
+  group: string;
+  depth: bigint;
 }
 
 // Last-attempt failure. Unknown classification remains unknown; do not infer it
@@ -326,6 +447,51 @@ export interface WorkProgress {
 export type WorkState = (typeof WorkState)[keyof typeof WorkState];
 export declare const WorkState: Readonly<{ Pending: "pending"; Running: "running"; Transferred: "transferred"; Complete: "complete"; Failed: "failed"; Cancelled: "cancelled" }>;
 
+// Observed carries the root first and its descendants depth first, at most 256
+// nodes; complete is false when the tree had more. Progress rolls the nodes up:
+// summed done and total when every node knows its total, or else complete nodes
+// counted against all nodes (JOB-Y7). Other outcomes carry no nodes and zero
+// progress.
+export interface WorkTree {
+  outcome: ObservationOutcome;
+  progress: WorkProgress;
+  nodes: TreeNode[];
+  complete: boolean;
+}
+
+// One unit of accepted work (JOB-Y10): an operation with no parent and no group
+// with its descendants, or the parentless members of one group with theirs.
+// Head is the root's operation id, or the group member with the lowest
+// operation id; CancelOperation on the head cancels the whole unit. Group is
+// true for a unit formed by a group. State, cancellation_requested, label,
+// waiting and failure are the root's; a group unit reads its state from the
+// group record, and its label from the set. Progress rolls up the unit's first
+// operations nodes, depth first, at most 256; complete is false when the unit
+// holds more. A unit names no subject, program, scope or provider path.
+export interface WorkUnit {
+  head: string;
+  group: boolean;
+  state: WorkState;
+  progress: WorkProgress;
+  operations: bigint;
+  complete: boolean;
+  cancellationRequested: boolean;
+  label: string;
+  waiting: string;
+  failure: WorkFailure | null;
+}
+
+// Units of every caller scope, each once at its head, in ListAccountWork's weak
+// traversal order. Only page carries units. A noncomplete page always has a
+// next cursor; complete pages have empty next. Refusals carry no units, empty
+// next and complete=false (JOB-Y10).
+export interface WorkUnitPage {
+  outcome: InventoryOutcome;
+  units: WorkUnit[];
+  next: string;
+  complete: boolean;
+}
+
 export declare const acceptanceErrorCodes: readonly ["forbidden"];
 
 export declare const admissionGuarantees: readonly ["abstraction.job/caller-exit@1", "abstraction.job/service-restart@1", "abstraction.job/reconciliation@1"];
@@ -338,13 +504,19 @@ export declare function decodeCancellationResult(data: Uint8Array): Cancellation
 
 export declare function decodeHistoryWindow(data: Uint8Array): HistoryWindow;
 
+export declare function decodeInventoryObservation(data: Uint8Array): InventoryObservation;
+
 export declare function decodeInventoryPage(data: Uint8Array): InventoryPage;
+
+export declare function decodeJobSet(data: Uint8Array): JobSet;
 
 export declare function decodeObservationResult(data: Uint8Array): ObservationResult;
 
 export declare function decodeOperationSnapshot(data: Uint8Array): OperationSnapshot;
 
 export declare function decodeOperatorCancellation(data: Uint8Array): OperatorCancellation;
+
+export declare function decodeOperatorIntent(data: Uint8Array): OperatorIntent;
 
 export declare function decodeReceipt(data: Uint8Array): Receipt;
 
@@ -356,13 +528,27 @@ export declare function decodeResultLink(data: Uint8Array): ResultLink;
 
 export declare function decodeResultRead(data: Uint8Array): ResultRead;
 
+export declare function decodeSetAcceptance(data: Uint8Array): SetAcceptance;
+
+export declare function decodeSetMember(data: Uint8Array): SetMember;
+
 export declare function decodeSubmission(data: Uint8Array): Submission;
+
+export declare function decodeSubmissionWithExtensions(data: Uint8Array): SubmissionWithExtensions;
+
+export declare function decodeTreeNode(data: Uint8Array): TreeNode;
 
 export declare function decodeWorkFailure(data: Uint8Array): WorkFailure;
 
 export declare function decodeWorkObservation(data: Uint8Array): WorkObservation;
 
 export declare function decodeWorkProgress(data: Uint8Array): WorkProgress;
+
+export declare function decodeWorkTree(data: Uint8Array): WorkTree;
+
+export declare function decodeWorkUnit(data: Uint8Array): WorkUnit;
+
+export declare function decodeWorkUnitPage(data: Uint8Array): WorkUnitPage;
 
 export declare function encode(v: AcceptanceResult): Uint8Array;
 
@@ -372,13 +558,19 @@ export declare function encodeCancellationResult(v: CancellationResult): Uint8Ar
 
 export declare function encodeHistoryWindow(v: HistoryWindow): Uint8Array;
 
+export declare function encodeInventoryObservation(v: InventoryObservation): Uint8Array;
+
 export declare function encodeInventoryPage(v: InventoryPage): Uint8Array;
+
+export declare function encodeJobSet(v: JobSet): Uint8Array;
 
 export declare function encodeObservationResult(v: ObservationResult): Uint8Array;
 
 export declare function encodeOperationSnapshot(v: OperationSnapshot): Uint8Array;
 
 export declare function encodeOperatorCancellation(v: OperatorCancellation): Uint8Array;
+
+export declare function encodeOperatorIntent(v: OperatorIntent): Uint8Array;
 
 export declare function encodeReceipt(v: Receipt): Uint8Array;
 
@@ -390,7 +582,15 @@ export declare function encodeResultLink(v: ResultLink): Uint8Array;
 
 export declare function encodeResultRead(v: ResultRead): Uint8Array;
 
+export declare function encodeSetAcceptance(v: SetAcceptance): Uint8Array;
+
+export declare function encodeSetMember(v: SetMember): Uint8Array;
+
 export declare function encodeSubmission(v: Submission): Uint8Array;
+
+export declare function encodeSubmissionWithExtensions(v: SubmissionWithExtensions): Uint8Array;
+
+export declare function encodeTreeNode(v: TreeNode): Uint8Array;
 
 export declare function encodeWorkFailure(v: WorkFailure): Uint8Array;
 
@@ -398,7 +598,21 @@ export declare function encodeWorkObservation(v: WorkObservation): Uint8Array;
 
 export declare function encodeWorkProgress(v: WorkProgress): Uint8Array;
 
+export declare function encodeWorkTree(v: WorkTree): Uint8Array;
+
+export declare function encodeWorkUnit(v: WorkUnit): Uint8Array;
+
+export declare function encodeWorkUnitPage(v: WorkUnitPage): Uint8Array;
+
 export declare const fromJson: <K extends keyof JsonRecords>(kind: K, data: Uint8Array) => JsonRecords[K];
+
+export declare const jobAcceptanceContract: "abstraction.job/acceptance@1";
+
+export declare const jobInventoryContract: "abstraction.job/inventory@1";
+
+export declare const jobOperationsContract: "abstraction.job/operations@1";
+
+export declare const jobOperatorContract: "abstraction.job/operator@1";
 
 export declare function newAcceptanceResult(): AcceptanceResult;
 
@@ -406,13 +620,21 @@ export declare function newCancellationResult(): CancellationResult;
 
 export declare function newHistoryWindow(): HistoryWindow;
 
+export declare function newIdempotencyKey(): string;
+
+export declare function newInventoryObservation(): InventoryObservation;
+
 export declare function newInventoryPage(): InventoryPage;
+
+export declare function newJobSet(): JobSet;
 
 export declare function newObservationResult(): ObservationResult;
 
 export declare function newOperationSnapshot(): OperationSnapshot;
 
 export declare function newOperatorCancellation(): OperatorCancellation;
+
+export declare function newOperatorIntent(): OperatorIntent;
 
 export declare function newReceipt(): Receipt;
 
@@ -424,13 +646,35 @@ export declare function newResultLink(): ResultLink;
 
 export declare function newResultRead(): ResultRead;
 
+export declare function newSetAcceptance(): SetAcceptance;
+
+export declare function newSetMember(): SetMember;
+
 export declare function newSubmission(): Submission;
+
+export declare function newSubmissionWithExtensions(): SubmissionWithExtensions;
+
+export declare function newTreeNode(): TreeNode;
 
 export declare function newWorkFailure(): WorkFailure;
 
 export declare function newWorkObservation(): WorkObservation;
 
 export declare function newWorkProgress(): WorkProgress;
+
+export declare function newWorkTree(): WorkTree;
+
+export declare function newWorkUnit(): WorkUnit;
+
+export declare function newWorkUnitPage(): WorkUnitPage;
+
+export declare function resolveJobAcceptance(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<RecoverableAcceptanceClient>;
+
+export declare function resolveJobInventory(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<JobInventoryClient>;
+
+export declare function resolveJobOperations(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<OperationControlClient>;
+
+export declare function resolveJobOperator(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<JobOperatorClient>;
 
 export declare const resourceActions: readonly ["abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.job/inventory.read"];
 

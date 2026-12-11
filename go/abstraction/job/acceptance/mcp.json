@@ -30,6 +30,20 @@
     },
     {
       "class": "effect",
+      "contract": "abstraction.job/acceptance@1",
+      "idempotency_key": "",
+      "method": "SubmitSet",
+      "trait": "idempotent"
+    },
+    {
+      "class": "submit",
+      "contract": "abstraction.job/acceptance@1",
+      "idempotency_key": "request.submission.identity.key",
+      "method": "SubmitWithExtensions",
+      "trait": "keyed"
+    },
+    {
+      "class": "effect",
       "contract": "abstraction.job/operations@1",
       "idempotency_key": "",
       "method": "ObserveWork",
@@ -58,9 +72,37 @@
     },
     {
       "class": "read",
+      "contract": "abstraction.job/operations@1",
+      "idempotency_key": "",
+      "method": "Children",
+      "trait": "readonly"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.job/operations@1",
+      "idempotency_key": "",
+      "method": "Tree",
+      "trait": "readonly"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.job/operations@1",
+      "idempotency_key": "",
+      "method": "FollowJob",
+      "trait": "readonly"
+    },
+    {
+      "class": "read",
       "contract": "abstraction.job/inventory@1",
       "idempotency_key": "",
       "method": "ListWork",
+      "trait": "readonly"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.job/inventory@1",
+      "idempotency_key": "",
+      "method": "ObserveInventory",
       "trait": "readonly"
     },
     {
@@ -76,6 +118,41 @@
       "idempotency_key": "",
       "method": "CancelOperation",
       "trait": "idempotent"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.job/operator@1",
+      "idempotency_key": "",
+      "method": "ListAccountUnits",
+      "trait": "readonly"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.job/operator@1",
+      "idempotency_key": "",
+      "method": "ReadAccountUnit",
+      "trait": "readonly"
+    },
+    {
+      "class": "effect",
+      "contract": "abstraction.job/operator@1",
+      "idempotency_key": "",
+      "method": "PauseOperation",
+      "trait": "idempotent"
+    },
+    {
+      "class": "effect",
+      "contract": "abstraction.job/operator@1",
+      "idempotency_key": "",
+      "method": "ResumeOperation",
+      "trait": "idempotent"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.job/operator@1",
+      "idempotency_key": "",
+      "method": "ObserveAccountInventory",
+      "trait": "readonly"
     }
   ]
 }

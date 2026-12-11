@@ -30,8 +30,12 @@ func TestFollowWorkVisibleChangeRenewalAndRestart(t *testing.T) {
 	r := accept(t, p.Bind("alice"), s)
 	b := p.BindOperations("alice")
 	first, err := b.FollowWork(s.Identity, "", 0)
-	if err != nil || first.Outcome != api.WorkObservationOutcomeChanged || first.Snapshot == nil || first.Mechanism != api.WorkObservationMechanismPolled {
+	if err != nil || first.Outcome != api.WorkObservationOutcomeChanged || first.Snapshot == nil {
 		t.Fatal(first, err)
+	}
+	// The store's change events are native where the platform notifies.
+	if want := api.WorkObservationMechanismNative; watch.DirsDeclared() == watch.Native && first.Mechanism != want {
+		t.Fatal("mechanism", first.Mechanism)
 	}
 	claim, err := p.store.Claim(r.OperationID, "worker", time.Minute)
 	if err != nil {
@@ -158,7 +162,7 @@ func TestFollowWorkWakesAndRechecksAuthority(t *testing.T) {
 				return accessAllowed
 			}
 			return accessDenied
-		})
+		}, followWorkStamp)
 		result <- page
 	}()
 	awaitWorkWaiter(t, gate)
@@ -189,7 +193,7 @@ func TestFollowWorkCancellationJoinsAndBusyRefuses(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := b.followWork(ctx, s.Identity, first.Next, 30000, func() access { return accessAllowed })
+		_, err := b.followWork(ctx, s.Identity, first.Next, 30000, func() access { return accessAllowed }, followWorkStamp)
 		done <- err
 	}()
 	awaitWorkWaiter(t, p.observation.gate)
@@ -388,5 +392,101 @@ func TestFollowWorkUsesCanonicalAcceptanceScope(t *testing.T) {
 	refused, err := p.BindOperationsBinding(b).FollowWork(s.Identity, first.Next, 0)
 	if err != nil || refused.Outcome != api.WorkObservationOutcomeForbidden || refused.Snapshot != nil {
 		t.Fatal(refused, err)
+	}
+}
+
+// FollowJob's cursor binds state, lease owner and error; progress and a
+// renewal leave it unchanged [JOB-N3].
+func TestFollowJobStateOwnerAndError(t *testing.T) {
+	p := openTest(t, t.TempDir())
+	s := submission(p, "follow-job")
+	r := accept(t, p.Bind("alice"), s)
+	b := p.BindOperations("alice")
+	first, err := b.FollowJob(s.Identity, "", 0)
+	if err != nil || first.Outcome != api.WorkObservationOutcomeChanged || first.Snapshot == nil || first.Snapshot.State != api.WorkStatePending {
+		t.Fatal(first, err)
+	}
+	claim, err := p.store.Claim(r.OperationID, "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := b.FollowJob(s.Identity, first.Next, 0)
+	if err != nil || running.Outcome != api.WorkObservationOutcomeChanged || running.Snapshot.State != api.WorkStateRunning {
+		t.Fatal(running, err)
+	}
+	if _, err := p.store.Renew(claim.ID, claim.Lease.Epoch, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.Update(claim.ID, claim.Lease.Epoch, func(record *job.Record) error { record.Progress.Done = 1; record.Progress.Total = 2; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := b.FollowJob(s.Identity, running.Next, 0)
+	if err != nil || quiet.Outcome != api.WorkObservationOutcomeUnchanged || quiet.Next != running.Next || quiet.Snapshot != nil {
+		t.Fatal("progress or renewal moved FollowJob", quiet, err)
+	}
+	work, err := b.FollowWork(s.Identity, running.Next, 0)
+	if err != nil || work.Outcome != api.WorkObservationOutcomeChanged {
+		t.Fatal("FollowWork's cursor equals FollowJob's", work, err)
+	}
+	if swapped, err := b.FollowJob(s.Identity, work.Next, 0); err != nil || swapped.Outcome != api.WorkObservationOutcomeChanged || swapped.Next != running.Next {
+		t.Fatal("FollowJob took FollowWork's cursor as its own", swapped, err)
+	}
+	if _, err := p.store.Update(claim.ID, claim.Lease.Epoch, func(record *job.Record) error { record.Error = "disk full"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := b.FollowJob(s.Identity, running.Next, 0)
+	if err != nil || failed.Outcome != api.WorkObservationOutcomeChanged || failed.Next == running.Next {
+		t.Fatal(failed, err)
+	}
+}
+
+// A waiting FollowJob sleeps through progress and answers the state change
+// the store's write announces.
+func TestFollowJobWakesOnStateNotProgress(t *testing.T) {
+	p := openTest(t, t.TempDir())
+	s := submission(p, "follow-job-wake")
+	r := accept(t, p.Bind("alice"), s)
+	claim, err := p.store.Claim(r.OperationID, "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := p.BindOperations("alice").(*bound)
+	first, _ := b.FollowJob(s.Identity, "", 0)
+	_, gate := p.workObservationSource()
+	result := make(chan api.WorkObservation, 1)
+	go func() {
+		page, _ := b.followWork(t.Context(), s.Identity, first.Next, 30000, func() access { return accessAllowed }, followJobStamp)
+		result <- page
+	}()
+	awaitWorkWaiter(t, gate)
+	if _, err := p.store.Update(claim.ID, claim.Lease.Epoch, func(record *job.Record) error { record.Progress.Done = 1; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.Update(claim.ID, claim.Lease.Epoch, func(record *job.Record) error { record.State = job.StateComplete; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case page := <-result:
+		if page.Outcome != api.WorkObservationOutcomeChanged || page.Snapshot == nil || page.Snapshot.State != api.WorkStateComplete {
+			t.Fatal(page)
+		}
+	case <-t.Context().Done():
+		t.Fatal("FollowJob did not wake on the state change")
+	}
+}
+
+// The generated client reaches FollowJob through the connection's policy.
+func TestFollowJobGeneratedClient(t *testing.T) {
+	p := openTest(t, t.TempDir())
+	s := submission(p, "follow-job-client")
+	accept(t, p.Bind("alice"), s)
+	var asked atomic.Value
+	transport := frames{p, "alice", func(_, method, _ string) access { asked.Store(method); return accessAllowed }}
+	page, err := api.NewOperationControlClient(transport).FollowJob(s.Identity, "", 0)
+	if err != nil || page.Outcome != api.WorkObservationOutcomeChanged || page.Snapshot == nil {
+		t.Fatal(page, err)
+	}
+	if asked.Load() != "FollowJob" {
+		t.Fatal("policy asked about", asked.Load())
 	}
 }

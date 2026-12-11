@@ -3,6 +3,7 @@ package acceptanceprovider
 import (
 	"context"
 	"errors"
+	"unicode/utf8"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -44,6 +45,74 @@ const (
 // permitFunc decides one generated method; kind is the submission's job kind
 // for Submit and empty for every other method.
 type permitFunc func(service, method, kind string) access
+
+const offerDownloadKind = "download"
+
+// OfferDownload serves the already authenticated ApplicationsOperator call
+// through the local Job owner. A nil files slice reads the existing receipt;
+// only a plan resolved by the caller's owning service may supply files.
+func (provider *Provider) OfferDownload(ctx context.Context, call *listen.FramedCall, authorize BindingAuthorizer, policy MethodPolicy, key string, files []api.Submission) api.SetAcceptance {
+	if provider == nil || call == nil || !call.Caller.Bound || authorize == nil || policy == nil {
+		return setOutcome(api.AcceptanceOutcomeForbidden, "caller not authorized")
+	}
+	if key == "" || len(key) > 1024 || !utf8.ValidString(key) ||
+		(files != nil && (len(files) == 0 || len(files) > MaxSetMembers)) {
+		return setOutcome(api.AcceptanceOutcomeInvalid, "offer_changed")
+	}
+	peer, err := call.Peer()
+	if err != nil {
+		return setOutcome(api.AcceptanceOutcomeForbidden, "caller not authorized")
+	}
+	binding, err := authorize(peer)
+	if err != nil || binding.Subject == nil || binding.Origin != "local" || binding.valid() != nil {
+		return setOutcome(api.AcceptanceOutcomeForbidden, "caller not authorized")
+	}
+	binding.Peer = peer
+	wait := call.WaitContext()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(wait, cancel)
+	defer stop()
+	method := "Reconcile"
+	if files != nil {
+		method = "Submit"
+	}
+	if wait.Err() != nil || ctx.Err() != nil {
+		return setOutcome(api.AcceptanceOutcomeUnavailable, policyUnavailableReason)
+	}
+	if err := policy(policyContext(ctx, method, offerDownloadKind), peer, "abstraction.job/acceptance@1", method); err != nil {
+		if errors.Is(err, ErrPolicyUnavailable) || ctx.Err() != nil {
+			return setOutcome(api.AcceptanceOutcomeUnavailable, policyUnavailableReason)
+		}
+		reason := "caller not authorized"
+		var detail interface{ PermissionRefusalReason() string }
+		if errors.As(err, &detail) && detail.PermissionRefusalReason() != "" {
+			reason = detail.PermissionRefusalReason()
+		}
+		return setOutcome(api.AcceptanceOutcomeForbidden, reason)
+	}
+	recheck := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := wait.Err(); err != nil {
+			return err
+		}
+		return call.Recheck()
+	}
+	if recheck() != nil {
+		return setOutcome(api.AcceptanceOutcomeUnavailable, policyUnavailableReason)
+	}
+	b := &bound{provider: provider, scope: binding.Scope, binding: binding, ctx: func() context.Context { return ctx }}
+	if files != nil {
+		return b.offerDownloadSet(key, files, recheck)
+	}
+	result := b.lookupOfferDownload(key)
+	if recheck() != nil {
+		return setOutcome(api.AcceptanceOutcomeUnavailable, policyUnavailableReason)
+	}
+	return result
+}
 
 type submitKindKey struct{}
 
@@ -120,7 +189,7 @@ func HandleConnectionWithBindingPolicy(ctx context.Context, conn listen.Conn, pr
 	permit := func(service, method, kind string) access {
 		refusalReason = ""
 		methodCtx := ctx
-		if service == "abstraction.job/operations@1" && method == "FollowWork" {
+		if LongPollMethod(service, method) {
 			methodCtx = call.WaitContext()
 		}
 		if binding.Scope == "" || methodCtx.Err() != nil {
@@ -144,8 +213,15 @@ func HandleConnectionWithBindingPolicy(ctx context.Context, conn listen.Conn, pr
 		}
 		return granted
 	}
-	reply, err := provider.dispatchFrameBindingContext(call.WaitContext, call.Frame, binding, permit, policy != nil, func() string { return refusalReason })
+	// Handlers run until the caller's timeout_ms or its close, and a caller
+	// past either reads no reply.
+	callCtx, done := api.CallContext(call.WaitContext(), call.Frame)
+	defer done()
+	reply, err := provider.dispatchFrameBindingContext(func() context.Context { return callCtx }, call.Frame, binding, permit, policy != nil, func() string { return refusalReason })
 	if err != nil {
+		return err
+	}
+	if err := callCtx.Err(); err != nil {
 		return err
 	}
 	return call.Reply(reply)
@@ -171,11 +247,29 @@ func (provider *Provider) dispatchFrameBindingRefusal(frame []byte, binding Bind
 
 func (provider *Provider) dispatchFrameBindingContext(ctx func() context.Context, frame []byte, binding Binding, permit permitFunc, decided bool, refusalReason func() string) ([]byte, error) {
 	scope := binding.Scope
-	return api.ServeEndpoint(frame, "openabstractions", "",
-		&api.RecoverableAcceptanceDispatcher{Handler: methodAcceptance{allowed: provider.BindBinding(binding), denied: provider.Bind(""), permit: permit, refusalReason: refusalReason}},
-		&api.JobInventoryDispatcher{Handler: methodInventory{allowed: provider.bindInventoryBinding(binding), denied: provider.BindInventory(""), permit: permit}},
+	operator := &bound{provider: provider, scope: boundScope(scope), binding: binding, ctx: ctx}
+	allowed := provider.BindBinding(binding)
+	if b, ok := allowed.(*bound); ok {
+		// Admission runs under the Submit call's context [JOB-A16].
+		b.ctx = ctx
+	}
+	inventory := provider.bindInventoryBinding(binding)
+	if b, ok := inventory.(*bound); ok {
+		// ObserveInventory waits under the call's context [JOB-N4].
+		b.ctx = ctx
+	}
+	services := []api.ServedService{
+		&api.RecoverableAcceptanceDispatcher{Handler: methodAcceptance{allowed: allowed, denied: provider.Bind(""), permit: permit, refusalReason: refusalReason}},
+		&api.JobInventoryDispatcher{Handler: methodInventory{allowed: inventory, denied: provider.BindInventory(""), permit: permit}},
 		&api.OperationControlDispatcher{Handler: methodOperations{allowed: provider.BindOperationsBinding(binding), denied: provider.BindOperations(""), permit: permit, ctx: ctx}},
-		&api.JobOperatorDispatcher{Handler: methodOperator{bound: &bound{provider: provider, scope: boundScope(scope), binding: binding}, permit: permit, decided: decided}})
+		&api.JobOperatorDispatcher{Handler: methodOperator{bound: operator, permit: permit, decided: decided}},
+	}
+	// A kind's own operator service, such as the downloads', is served
+	// beside the job's, under the same per-call decision (DL-O1).
+	if kind := provider.kindService(operator, permit, decided); kind != nil {
+		services = append(services, kind)
+	}
+	return api.ServeEndpoint(frame, "openabstractions", "", services...)
 }
 
 type methodAcceptance struct {
@@ -220,6 +314,24 @@ func (h methodAcceptance) Submit(s api.Submission) (api.AcceptanceResult, error)
 	}
 	return handler.Submit(s)
 }
+
+// SubmitWithExtensions is decided as Submit of its submission's kind: the
+// extensions it carries grant nothing a Submit could not ask for [JOB-A20].
+func (h methodAcceptance) SubmitWithExtensions(r api.SubmissionWithExtensions) (api.AcceptanceResult, error) {
+	handler, granted := h.handlerFor("Submit", r.Submission.Kind)
+	if granted == accessUnavailable {
+		return outcome(api.AcceptanceOutcomeUnavailable, policyUnavailableReason), nil
+	}
+	if granted == accessDenied && h.refusalReason != nil {
+		if reason := h.refusalReason(); reason != "" {
+			if b, ok := h.allowed.(*bound); ok {
+				reason = b.nameAdmissionQuestions(reason, r.Submission)
+			}
+			return outcome(api.AcceptanceOutcomeForbidden, reason), nil
+		}
+	}
+	return handler.SubmitWithExtensions(r)
+}
 func (h methodAcceptance) Reconcile(id api.RequestIdentity) (api.AcceptanceResult, error) {
 	handler, granted := h.handler("Reconcile")
 	if granted == accessUnavailable {
@@ -242,7 +354,15 @@ type methodOperations struct {
 }
 
 func (h methodOperations) FollowWork(id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
-	permit := func() access { return h.permit("abstraction.job/operations@1", "FollowWork", "") }
+	return h.follow("FollowWork", id, after, waitMS, followWorkStamp)
+}
+
+func (h methodOperations) FollowJob(id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return h.follow("FollowJob", id, after, waitMS, followJobStamp)
+}
+
+func (h methodOperations) follow(method string, id api.RequestIdentity, after string, waitMS int64, stampOf followed) (api.WorkObservation, error) {
+	permit := func() access { return h.permit("abstraction.job/operations@1", method, "") }
 	mechanism := api.WorkObservationMechanismPolled
 	switch permit() {
 	case accessUnavailable:
@@ -254,7 +374,7 @@ func (h methodOperations) FollowWork(id api.RequestIdentity, after string, waitM
 	if h.ctx != nil {
 		ctx = h.ctx()
 	}
-	return h.allowed.(*bound).followWork(ctx, id, after, waitMS, permit)
+	return h.allowed.(*bound).followWork(ctx, id, after, waitMS, permit, stampOf)
 }
 
 func (h methodOperations) ObserveWork(id api.RequestIdentity) (api.ObservationResult, error) {
@@ -298,4 +418,53 @@ func (h methodInventory) ListWork(cursor string, limit int64) (api.InventoryPage
 		return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
 	}
 	return h.denied.ListWork(cursor, limit)
+}
+
+// SubmitSet decides each member as Submit of its own kind: a set admits
+// nothing a caller could not submit one member at a time [JOB-Y2, JOB-Y8].
+func (h methodAcceptance) SubmitSet(set api.JobSet) (api.SetAcceptance, error) {
+	decided := map[string]bool{}
+	for _, m := range set.Members {
+		kind := m.Submission.Kind
+		if decided[kind] {
+			continue
+		}
+		decided[kind] = true
+		switch h.permit("abstraction.job/acceptance@1", "Submit", kind) {
+		case accessUnavailable:
+			return setOutcome(api.AcceptanceOutcomeUnavailable, policyUnavailableReason), nil
+		case accessDenied:
+			reason := "caller not authorized"
+			if h.refusalReason != nil {
+				if detail := h.refusalReason(); detail != "" {
+					reason = detail
+				}
+			}
+			return setOutcome(api.AcceptanceOutcomeForbidden, reason), nil
+		}
+	}
+	if len(decided) == 0 {
+		return h.denied.SubmitSet(set)
+	}
+	return h.allowed.SubmitSet(set)
+}
+
+func (h methodOperations) Children(parent api.RequestIdentity, cursor string) (api.InventoryPage, error) {
+	switch h.permit("abstraction.job/operations@1", "Children", "") {
+	case accessAllowed:
+		return h.allowed.Children(parent, cursor)
+	case accessUnavailable:
+		return inventoryRefusal(api.InventoryOutcomeUnavailable), nil
+	}
+	return h.denied.Children(parent, cursor)
+}
+
+func (h methodOperations) Tree(id api.RequestIdentity) (api.WorkTree, error) {
+	switch h.permit("abstraction.job/operations@1", "Tree", "") {
+	case accessAllowed:
+		return h.allowed.Tree(id)
+	case accessUnavailable:
+		return api.WorkTree{Outcome: api.ObservationOutcomeUnavailable, Nodes: []api.TreeNode{}}, nil
+	}
+	return h.denied.Tree(id)
 }

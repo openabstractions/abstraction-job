@@ -43,6 +43,23 @@ func (p *Provider) SetLinkAuthority(authority LinkAuthority) {
 	p.linkAuthority = authority
 }
 
+// ResultLinked is one name LinkResult made: the operation's result file
+// Source, under the provider root, and the caller's Destination, which now
+// names the same file.
+type ResultLinked struct {
+	Operation   string
+	Source      string
+	Destination string
+}
+
+// SetResultLinked gives the provider a function told of each name
+// LinkResult makes, after the link stands. It runs on the caller's call
+// and must return at once; nil tells nobody. The runtime records the name
+// in its model catalogue (provider kit INF-MP16).
+func (p *Provider) SetResultLinked(linked func(ResultLinked)) {
+	p.resultLinked = linked
+}
+
 // heldLinkParent retains the admitted directory through the link effect.
 // path is display only; link creates a single leaf through the hold.
 type heldLinkParent struct {
@@ -94,7 +111,9 @@ func SameAuthority(peer *identity.Peer, _ string) error {
 		return errNotCallerAuthority
 	}
 	user, err := peer.User.AtLeast(identity.ProofKernel)
-	if err != nil {
+	// A process in any container, an OA box among them, reaches only what
+	// its container was given: the provider never links for it.
+	if err != nil || user.Container.In() {
 		return errNotCallerAuthority
 	}
 	return sameAuthorityAs(user)
@@ -276,6 +295,14 @@ func (b *bound) LinkResult(id api.RequestIdentity, destination string) (api.Resu
 	// No destination pathname is reopened after its parent was admitted.
 	if err := linkFile(filepath.Join(p.root, name), heldParent, leaf.name); err != nil {
 		return refuse(linkErrorOutcome(err))
+	}
+	// The mark follows the link: a result without it is never collected,
+	// so a failed mark keeps the bytes.
+	if err := p.recordResultLinked(accepted.Scope, id); err != nil {
+		p.reportError(errors.Join(errors.New("acceptance: linked result not recorded"), err))
+	}
+	if p.resultLinked != nil {
+		p.resultLinked(ResultLinked{Operation: record.ID, Source: filepath.Join(p.root, name), Destination: destination})
 	}
 	return api.ResultLink{Outcome: api.LinkOutcomeLinked, Receipt: accepted.Receipt, Size: info.Size()}, nil
 }

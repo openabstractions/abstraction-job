@@ -57,6 +57,41 @@ fn ws(c: u8) -> bool {
     c == b' ' || c == b'\t' || c == b'\n' || c == b'\r'
 }
 
+// raw writes an opaque value's bytes as they are ([DEF-A3]).
+fn raw(out: &mut ::std::vec::Vec<u8>, b: &[u8], _depth: i32) {
+    // Whitespace around the value is not part of it.
+    let (mut i, mut j) = (0, b.len());
+    while i < j && ws(b[i]) {
+        i += 1;
+    }
+    while j > i && ws(b[j - 1]) {
+        j -= 1;
+    }
+    out.extend_from_slice(&b[i..j]);
+}
+
+// A BTreeMap<String, _> walks its keys in String's Ord, which compares the
+// UTF-8 bytes — the order the definition declares. Nothing sorts here.
+fn rawmap(out: &mut ::std::vec::Vec<u8>, m: &::std::collections::BTreeMap<::std::string::String, Raw>, depth: i32) {
+    if m.is_empty() {
+        out.extend_from_slice(b"{}");
+        return;
+    }
+    out.extend_from_slice(b"{\n");
+    for (i, (k, v)) in m.iter().enumerate() {
+        pad(out, depth + 1);
+        esc(out, k);
+        out.extend_from_slice(b": ");
+        raw(out, v, depth + 1);
+        if i + 1 < m.len() {
+            out.push(b',');
+        }
+        out.push(b'\n');
+    }
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn esc(out: &mut ::std::vec::Vec<u8>, s: &str) {
     out.push(b'"');
     for c in s.as_bytes() {
@@ -204,6 +239,53 @@ impl ::std::cmp::PartialEq<&str> for CancellationOutcome {
     }
 }
 
+/// The closed vocabulary DependencyOn. A reader refuses a name it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DependencyOn {
+    Complete,
+    Terminal,
+}
+
+impl DependencyOn {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Complete, Self::Terminal];
+
+    /// The member's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Terminal => "terminal",
+        }
+    }
+
+    /// The member a wire name spells, or `None` for a name this vocabulary refuses.
+    pub fn from_wire(name: &str) -> ::std::option::Option<Self> {
+        match name {
+            "complete" => Some(Self::Complete),
+            "terminal" => Some(Self::Terminal),
+            _ => None,
+        }
+    }
+}
+
+impl ::std::fmt::Display for DependencyOn {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ::std::cmp::PartialEq<str> for DependencyOn {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl ::std::cmp::PartialEq<&str> for DependencyOn {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// The closed vocabulary WorkState. A reader refuses a name it does not list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WorkState {
@@ -327,8 +409,9 @@ pub mod failure_cause {
     pub const TRANSPORT: &str = "transport";
     pub const RESULT_LOST: &str = "result_lost";
     pub const CREDENTIAL: &str = "credential";
+    pub const DEPENDENCY: &str = "dependency";
     /// Every name this definition declares, in declaration order.
-    pub const ALL: [&str; 11] = [OTHER, DIGEST_MISMATCH, OVERSIZE, SHORT_TRANSFER, UNAUTHORIZED, NOT_FOUND, REFUSED, SERVER_ERROR, TRANSPORT, RESULT_LOST, CREDENTIAL];
+    pub const ALL: [&str; 12] = [OTHER, DIGEST_MISMATCH, OVERSIZE, SHORT_TRANSFER, UNAUTHORIZED, NOT_FOUND, REFUSED, SERVER_ERROR, TRANSPORT, RESULT_LOST, CREDENTIAL, DEPENDENCY];
 }
 
 /// The closed vocabulary ObservationOutcome. A reader refuses a name it does not list.
@@ -694,6 +777,65 @@ impl ::std::cmp::PartialEq<&str> for InventoryOutcome {
     }
 }
 
+/// The closed vocabulary InventoryObservationOutcome. A reader refuses a name it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum InventoryObservationOutcome {
+    Changed,
+    Unchanged,
+    Gap,
+    Forbidden,
+    Unavailable,
+    Invalid,
+}
+
+impl InventoryObservationOutcome {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 6] = [Self::Changed, Self::Unchanged, Self::Gap, Self::Forbidden, Self::Unavailable, Self::Invalid];
+
+    /// The member's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+            Self::Gap => "gap",
+            Self::Forbidden => "forbidden",
+            Self::Unavailable => "unavailable",
+            Self::Invalid => "invalid",
+        }
+    }
+
+    /// The member a wire name spells, or `None` for a name this vocabulary refuses.
+    pub fn from_wire(name: &str) -> ::std::option::Option<Self> {
+        match name {
+            "changed" => Some(Self::Changed),
+            "unchanged" => Some(Self::Unchanged),
+            "gap" => Some(Self::Gap),
+            "forbidden" => Some(Self::Forbidden),
+            "unavailable" => Some(Self::Unavailable),
+            "invalid" => Some(Self::Invalid),
+            _ => None,
+        }
+    }
+}
+
+impl ::std::fmt::Display for InventoryObservationOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ::std::cmp::PartialEq<str> for InventoryObservationOutcome {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl ::std::cmp::PartialEq<&str> for InventoryObservationOutcome {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// The closed vocabulary OperatorCancellationOutcome. A reader refuses a name it does not list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OperatorCancellationOutcome {
@@ -753,6 +895,71 @@ impl ::std::cmp::PartialEq<&str> for OperatorCancellationOutcome {
     }
 }
 
+/// The closed vocabulary OperatorIntentOutcome. A reader refuses a name it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum OperatorIntentOutcome {
+    Requested,
+    AlreadyTerminal,
+    CancelRequested,
+    Unsupported,
+    Unknown,
+    Forbidden,
+    Invalid,
+    Unavailable,
+}
+
+impl OperatorIntentOutcome {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 8] = [Self::Requested, Self::AlreadyTerminal, Self::CancelRequested, Self::Unsupported, Self::Unknown, Self::Forbidden, Self::Invalid, Self::Unavailable];
+
+    /// The member's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::AlreadyTerminal => "already_terminal",
+            Self::CancelRequested => "cancel_requested",
+            Self::Unsupported => "unsupported",
+            Self::Unknown => "unknown",
+            Self::Forbidden => "forbidden",
+            Self::Invalid => "invalid",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// The member a wire name spells, or `None` for a name this vocabulary refuses.
+    pub fn from_wire(name: &str) -> ::std::option::Option<Self> {
+        match name {
+            "requested" => Some(Self::Requested),
+            "already_terminal" => Some(Self::AlreadyTerminal),
+            "cancel_requested" => Some(Self::CancelRequested),
+            "unsupported" => Some(Self::Unsupported),
+            "unknown" => Some(Self::Unknown),
+            "forbidden" => Some(Self::Forbidden),
+            "invalid" => Some(Self::Invalid),
+            "unavailable" => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+impl ::std::fmt::Display for OperatorIntentOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ::std::cmp::PartialEq<str> for OperatorIntentOutcome {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl ::std::cmp::PartialEq<&str> for OperatorIntentOutcome {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -762,9 +969,10 @@ pub mod service_error_code {
     pub const UNKNOWN_SERVICE: &str = "unknown_service";
     pub const UNKNOWN_METHOD: &str = "unknown_method";
     pub const WRONG_MODE: &str = "wrong_mode";
+    pub const INTERNAL: &str = "internal";
     pub const FORBIDDEN: &str = "forbidden";
     /// Every name this definition declares, in declaration order.
-    pub const ALL: [&str; 7] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE, FORBIDDEN];
+    pub const ALL: [&str; 8] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE, INTERNAL, FORBIDDEN];
 }
 
 pub const ADMISSION_GUARANTEES: [&str; 3] = ["abstraction.job/caller-exit@1", "abstraction.job/service-restart@1", "abstraction.job/reconciliation@1"];
@@ -799,6 +1007,15 @@ pub struct Submission {
     pub spec: ::std::vec::Vec<u8>,
     pub required_guarantees: ::std::vec::Vec<::std::string::String>,
     pub label: ::std::string::String,
+}
+
+/// A submission with the record extensions its kind declares settable at
+/// submission, each value at most 1024 bytes encoded. Extensions are outside
+/// equality and fixed at acceptance (JOB-A20).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubmissionWithExtensions {
+    pub submission: Submission,
+    pub extensions: ::std::collections::BTreeMap<::std::string::String, Raw>,
 }
 
 /// [Receipt](https://openabstractions.github.io/reference.html#concept-job.acceptance-receipt):
@@ -849,6 +1066,45 @@ pub struct HistoryWindow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CancellationResult {
     pub outcome: CancellationOutcome,
+}
+
+/// One submission of a set. Parent names the one operation this member is a
+/// child of; each entry of after names an operation this member waits for. A
+/// reference is an accepted operation id of the same caller scope, or member:N
+/// for the set's Nth member, counted from one. On is complete, the default, or
+/// terminal: with complete a failed or cancelled dependency fails this member
+/// with cause dependency (JOB-Y3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetMember {
+    pub submission: Submission,
+    pub parent: ::std::string::String,
+    pub after: ::std::vec::Vec<::std::string::String>,
+    pub on: ::std::option::Option<DependencyOn>,
+    pub extensions: ::std::collections::BTreeMap<::std::string::String, Raw>,
+}
+
+/// Group true makes every member one group: members succeed or fail together,
+/// and each member's output stays staged until every member is complete
+/// (JOB-Y5). Label is the group's display text, 1 to 256 UTF-8 bytes after
+/// trimming on one line; an empty label is absent, and an invalid one makes
+/// SubmitSet invalid. It is stored once at acceptance and is outside replay
+/// equality; a set without a group drops it (JOB-Y11).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobSet {
+    pub members: ::std::vec::Vec<SetMember>,
+    pub group: bool,
+    pub label: ::std::string::String,
+}
+
+/// Accepted carries one receipt per member, in member order, and the group id
+/// when the set formed a group; every other outcome carries no receipt and
+/// admitted no member (JOB-Y2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAcceptance {
+    pub outcome: AcceptanceOutcome,
+    pub receipts: ::std::vec::Vec<Receipt>,
+    pub reason: ::std::string::String,
+    pub group: ::std::string::String,
 }
 
 /// Advisory nonnegative progress. Zero total means unknown.
@@ -958,6 +1214,29 @@ pub struct WorkObservation {
     pub mechanism: WorkObservationMechanism,
 }
 
+/// One operation of a tree. Parent is the parent's operation id, empty at the
+/// root. Group is the operation's group id when it is a group member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeNode {
+    pub snapshot: OperationSnapshot,
+    pub parent: ::std::string::String,
+    pub group: ::std::string::String,
+    pub depth: i64,
+}
+
+/// Observed carries the root first and its descendants depth first, at most 256
+/// nodes; complete is false when the tree had more. Progress rolls the nodes
+/// up: summed done and total when every node knows its total, or else complete
+/// nodes counted against all nodes (JOB-Y7). Other outcomes carry no nodes and
+/// zero progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkTree {
+    pub outcome: ObservationOutcome,
+    pub progress: WorkProgress,
+    pub nodes: ::std::vec::Vec<TreeNode>,
+    pub complete: bool,
+}
+
 /// Caller-scoped accepted-operation observations without paths. Only page
 /// carries snapshots. A noncomplete page always has a next cursor, even when no
 /// own operations were scanned. Complete pages have empty next. Refusals carry
@@ -973,6 +1252,17 @@ pub struct InventoryPage {
     pub complete: bool,
 }
 
+/// Signal-only inventory invalidation (JOB-N4). Changed and unchanged carry the
+/// next cursor; an empty after answers changed at once with the current cursor.
+/// Gap carries the supplied cursor; restart with an empty after. Forbidden,
+/// unavailable and invalid carry an empty next. It carries no records: the
+/// caller reads again through the inventory list it invalidates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InventoryObservation {
+    pub outcome: InventoryObservationOutcome,
+    pub next: ::std::string::String,
+}
+
 /// Requested acknowledges cancellation intent recorded on the named operation,
 /// whichever scope accepted it; it is not stopped effects. Already_terminal
 /// names an operation that ended. Unknown names no operation of this provider.
@@ -982,6 +1272,55 @@ pub struct InventoryPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperatorCancellation {
     pub outcome: OperatorCancellationOutcome,
+}
+
+/// Requested acknowledges intent recorded on every operation in reach whose
+/// kind honours it, or intent already as asked; it is not stopped or moved
+/// effects. Already_terminal: every operation in reach ended. Cancel_requested:
+/// an operation in reach carries cancel intent, which is kept, and nothing was
+/// recorded. Unsupported: no operation in reach has a kind that honours the
+/// intent, and nothing was recorded. Unknown names no operation of this
+/// provider. Invalid is a malformed operation id. Forbidden is an evaluated
+/// refusal of the caller's rule. Unavailable records nothing because the
+/// decision or the store could not be reached (JOB-A21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorIntent {
+    pub outcome: OperatorIntentOutcome,
+}
+
+/// One unit of accepted work (JOB-Y10): an operation with no parent and no
+/// group with its descendants, or the parentless members of one group with
+/// theirs. Head is the root's operation id, or the group member with the lowest
+/// operation id; CancelOperation on the head cancels the whole unit. Group is
+/// true for a unit formed by a group. State, cancellation_requested, label,
+/// waiting and failure are the root's; a group unit reads its state from the
+/// group record, and its label from the set. Progress rolls up the unit's first
+/// operations nodes, depth first, at most 256; complete is false when the unit
+/// holds more. A unit names no subject, program, scope or provider path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkUnit {
+    pub head: ::std::string::String,
+    pub group: bool,
+    pub state: WorkState,
+    pub progress: WorkProgress,
+    pub operations: i64,
+    pub complete: bool,
+    pub cancellation_requested: bool,
+    pub label: ::std::string::String,
+    pub waiting: ::std::string::String,
+    pub failure: ::std::option::Option<WorkFailure>,
+}
+
+/// Units of every caller scope, each once at its head, in ListAccountWork's
+/// weak traversal order. Only page carries units. A noncomplete page always has
+/// a next cursor; complete pages have empty next. Refusals carry no units,
+/// empty next and complete=false (JOB-Y10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkUnitPage {
+    pub outcome: InventoryOutcome,
+    pub units: ::std::vec::Vec<WorkUnit>,
+    pub next: ::std::string::String,
+    pub complete: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1001,6 +1340,16 @@ struct OARecoverableAcceptanceReconcileArguments {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OARecoverableAcceptanceCancelWorkArguments {
     identity: RequestIdentity,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OARecoverableAcceptanceSubmitSetArguments {
+    job_set: JobSet,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OARecoverableAcceptanceSubmitWithExtensionsArguments {
+    request: SubmissionWithExtensions,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1029,9 +1378,33 @@ struct OAOperationControlLinkResultArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAOperationControlChildrenArguments {
+    parent: RequestIdentity,
+    cursor: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAOperationControlTreeArguments {
+    identity: RequestIdentity,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAOperationControlFollowJobArguments {
+    identity: RequestIdentity,
+    after: ::std::string::String,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAJobInventoryListWorkArguments {
     cursor: ::std::string::String,
     limit: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAJobInventoryObserveInventoryArguments {
+    after: ::std::string::String,
+    wait_ms: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1046,11 +1419,39 @@ struct OAJobOperatorCancelOperationArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAJobOperatorListAccountUnitsArguments {
+    cursor: ::std::string::String,
+    limit: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAJobOperatorReadAccountUnitArguments {
+    operation_id: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAJobOperatorPauseOperationArguments {
+    operation_id: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAJobOperatorResumeOperationArguments {
+    operation_id: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAJobOperatorObserveAccountInventoryArguments {
+    after: ::std::string::String,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAServiceFrame {
     version: i32,
     service: ::std::string::String,
     method: ::std::string::String,
     arguments: Raw,
+    timeout_ms: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1089,6 +1490,16 @@ struct OARecoverableAcceptanceCancelWorkResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct OARecoverableAcceptanceSubmitSetResult {
+    value: SetAcceptance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OARecoverableAcceptanceSubmitWithExtensionsResult {
+    value: AcceptanceResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct OAOperationControlObserveWorkResult {
     value: ObservationResult,
 }
@@ -1109,8 +1520,28 @@ struct OAOperationControlLinkResultResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct OAOperationControlChildrenResult {
+    value: InventoryPage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAOperationControlTreeResult {
+    value: WorkTree,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAOperationControlFollowJobResult {
+    value: WorkObservation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct OAJobInventoryListWorkResult {
     value: InventoryPage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAJobInventoryObserveInventoryResult {
+    value: InventoryObservation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1121,6 +1552,31 @@ struct OAJobOperatorListAccountWorkResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OAJobOperatorCancelOperationResult {
     value: OperatorCancellation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAJobOperatorListAccountUnitsResult {
+    value: WorkUnitPage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAJobOperatorReadAccountUnitResult {
+    value: WorkTree,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAJobOperatorPauseOperationResult {
+    value: OperatorIntent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAJobOperatorResumeOperationResult {
+    value: OperatorIntent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAJobOperatorObserveAccountInventoryResult {
+    value: InventoryObservation,
 }
 
 fn enc_request_identity(out: &mut ::std::vec::Vec<u8>, v: &RequestIdentity, depth: i32) {
@@ -1181,6 +1637,35 @@ fn enc_submission(out: &mut ::std::vec::Vec<u8>, v: &Submission, depth: i32) {
         esc(out, "label");
         out.extend_from_slice(b": ");
         esc(out, &v.label);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_submission_with_extensions(out: &mut ::std::vec::Vec<u8>, v: &SubmissionWithExtensions, depth: i32) {
+    let n = v.extensions.len();
+    if n > 8 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.extensions.keys() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.extensions.keys() {
+    if oa_element.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "submission");
+    out.extend_from_slice(b": ");
+    enc_submission(out, &v.submission, depth + 1);
+    if !v.extensions.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "extensions");
+        out.extend_from_slice(b": ");
+        rawmap(out, &v.extensions, depth + 1);
     }
     out.push(b'\n');
     pad(out, depth);
@@ -1288,6 +1773,142 @@ fn enc_cancellation_result(out: &mut ::std::vec::Vec<u8>, v: &CancellationResult
     esc(out, "outcome");
     out.extend_from_slice(b": ");
     esc(out, v.outcome.as_str());
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_set_member(out: &mut ::std::vec::Vec<u8>, v: &SetMember, depth: i32) {
+    let n = v.parent.len();
+    if n != 0 && !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.parent.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.after.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.after.iter() {
+    let n = oa_element.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.after.iter() {
+    if oa_element.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    let n = v.extensions.len();
+    if n > 8 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.extensions.keys() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.extensions.keys() {
+    if oa_element.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "submission");
+    out.extend_from_slice(b": ");
+    enc_submission(out, &v.submission, depth + 1);
+    if !v.parent.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "parent");
+        out.extend_from_slice(b": ");
+        esc(out, &v.parent);
+    }
+    if !v.after.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "after");
+        out.extend_from_slice(b": ");
+        strs(out, &v.after, depth + 1);
+    }
+    if let Some(value) = &v.on {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "on");
+        out.extend_from_slice(b": ");
+        esc(out, value.as_str());
+    }
+    if !v.extensions.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "extensions");
+        out.extend_from_slice(b": ");
+        rawmap(out, &v.extensions, depth + 1);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_job_set(out: &mut ::std::vec::Vec<u8>, v: &JobSet, depth: i32) {
+    let n = v.members.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.label.len();
+    if n != 0 && !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "members");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.members, depth + 1, enc_set_member);
+    if v.group {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "group");
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(if v.group { b"true" } else { b"false" });
+    }
+    if !v.label.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "label");
+        out.extend_from_slice(b": ");
+        esc(out, &v.label);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_set_acceptance(out: &mut ::std::vec::Vec<u8>, v: &SetAcceptance, depth: i32) {
+    let n = v.receipts.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.reason.len();
+    if n > 4096 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.group.len();
+    if n != 0 && !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.group.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "receipts");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.receipts, depth + 1, enc_receipt);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "reason");
+    out.extend_from_slice(b": ");
+    esc(out, &v.reason);
+    if !v.group.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "group");
+        out.extend_from_slice(b": ");
+        esc(out, &v.group);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1536,6 +2157,77 @@ fn enc_work_observation(out: &mut ::std::vec::Vec<u8>, v: &WorkObservation, dept
     out.push(b'}');
 }
 
+fn enc_tree_node(out: &mut ::std::vec::Vec<u8>, v: &TreeNode, depth: i32) {
+    let n = v.parent.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.parent.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.group.len();
+    if n != 0 && !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.group.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=256).contains(&v.depth) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "snapshot");
+    out.extend_from_slice(b": ");
+    enc_operation_snapshot(out, &v.snapshot, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "parent");
+    out.extend_from_slice(b": ");
+    esc(out, &v.parent);
+    if !v.group.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "group");
+        out.extend_from_slice(b": ");
+        esc(out, &v.group);
+    }
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "depth");
+    out.extend_from_slice(b": ");
+    num(out, v.depth);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_work_tree(out: &mut ::std::vec::Vec<u8>, v: &WorkTree, depth: i32) {
+    let n = v.nodes.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "progress");
+    out.extend_from_slice(b": ");
+    enc_work_progress(out, &v.progress, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "nodes");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.nodes, depth + 1, enc_tree_node);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(if v.complete { b"true" } else { b"false" });
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_inventory_page(out: &mut ::std::vec::Vec<u8>, v: &InventoryPage, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1566,6 +2258,27 @@ fn enc_inventory_page(out: &mut ::std::vec::Vec<u8>, v: &InventoryPage, depth: i
     out.push(b'}');
 }
 
+fn enc_inventory_observation(out: &mut ::std::vec::Vec<u8>, v: &InventoryObservation, depth: i32) {
+    let n = v.next.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.next.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "next");
+    out.extend_from_slice(b": ");
+    esc(out, &v.next);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_operator_cancellation(out: &mut ::std::vec::Vec<u8>, v: &OperatorCancellation, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1573,6 +2286,132 @@ fn enc_operator_cancellation(out: &mut ::std::vec::Vec<u8>, v: &OperatorCancella
     esc(out, "outcome");
     out.extend_from_slice(b": ");
     esc(out, v.outcome.as_str());
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_operator_intent(out: &mut ::std::vec::Vec<u8>, v: &OperatorIntent, depth: i32) {
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_work_unit(out: &mut ::std::vec::Vec<u8>, v: &WorkUnit, depth: i32) {
+    let n = v.head.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.head.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(1..=256).contains(&v.operations) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.label.len();
+    if n != 0 && !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.waiting.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "head");
+    out.extend_from_slice(b": ");
+    esc(out, &v.head);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "group");
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(if v.group { b"true" } else { b"false" });
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "state");
+    out.extend_from_slice(b": ");
+    esc(out, v.state.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "progress");
+    out.extend_from_slice(b": ");
+    enc_work_progress(out, &v.progress, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "operations");
+    out.extend_from_slice(b": ");
+    num(out, v.operations);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(if v.complete { b"true" } else { b"false" });
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "cancellation_requested");
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(if v.cancellation_requested { b"true" } else { b"false" });
+    if !v.label.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "label");
+        out.extend_from_slice(b": ");
+        esc(out, &v.label);
+    }
+    if !v.waiting.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "waiting");
+        out.extend_from_slice(b": ");
+        esc(out, &v.waiting);
+    }
+    if let Some(value) = &v.failure {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "failure");
+        out.extend_from_slice(b": ");
+        enc_work_failure(out, value, depth + 1);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_work_unit_page(out: &mut ::std::vec::Vec<u8>, v: &WorkUnitPage, depth: i32) {
+    let n = v.units.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.next.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "units");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.units, depth + 1, enc_work_unit);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "next");
+    out.extend_from_slice(b": ");
+    esc(out, &v.next);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(if v.complete { b"true" } else { b"false" });
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1614,6 +2453,30 @@ fn enc_oa_recoverable_acceptance_cancel_work_arguments(out: &mut ::std::vec::Vec
     esc(out, "identity");
     out.extend_from_slice(b": ");
     enc_request_identity(out, &v.identity, depth + 1);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_recoverable_acceptance_submit_set_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARecoverableAcceptanceSubmitSetArguments, depth: i32) {
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "job_set");
+    out.extend_from_slice(b": ");
+    enc_job_set(out, &v.job_set, depth + 1);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_recoverable_acceptance_submit_with_extensions_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARecoverableAcceptanceSubmitWithExtensionsArguments, depth: i32) {
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "request");
+    out.extend_from_slice(b": ");
+    enc_submission_with_extensions(out, &v.request, depth + 1);
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1701,6 +2564,67 @@ fn enc_oa_operation_control_link_result_arguments(out: &mut ::std::vec::Vec<u8>,
     out.push(b'}');
 }
 
+fn enc_oa_operation_control_children_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAOperationControlChildrenArguments, depth: i32) {
+    let n = v.cursor.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.cursor.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "parent");
+    out.extend_from_slice(b": ");
+    enc_request_identity(out, &v.parent, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "cursor");
+    out.extend_from_slice(b": ");
+    esc(out, &v.cursor);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_operation_control_tree_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAOperationControlTreeArguments, depth: i32) {
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "identity");
+    out.extend_from_slice(b": ");
+    enc_request_identity(out, &v.identity, depth + 1);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_operation_control_follow_job_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAOperationControlFollowJobArguments, depth: i32) {
+    let n = v.after.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.after.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "identity");
+    out.extend_from_slice(b": ");
+    enc_request_identity(out, &v.identity, depth + 1);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "after");
+    out.extend_from_slice(b": ");
+    esc(out, &v.after);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_job_inventory_list_work_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobInventoryListWorkArguments, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1714,6 +2638,28 @@ fn enc_oa_job_inventory_list_work_arguments(out: &mut ::std::vec::Vec<u8>, v: &O
     esc(out, "limit");
     out.extend_from_slice(b": ");
     num(out, v.limit);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_job_inventory_observe_inventory_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobInventoryObserveInventoryArguments, depth: i32) {
+    let n = v.after.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.after.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "after");
+    out.extend_from_slice(b": ");
+    esc(out, &v.after);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1749,6 +2695,93 @@ fn enc_oa_job_operator_cancel_operation_arguments(out: &mut ::std::vec::Vec<u8>,
     out.push(b'}');
 }
 
+fn enc_oa_job_operator_list_account_units_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobOperatorListAccountUnitsArguments, depth: i32) {
+    let n = v.cursor.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "cursor");
+    out.extend_from_slice(b": ");
+    esc(out, &v.cursor);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "limit");
+    out.extend_from_slice(b": ");
+    num(out, v.limit);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_job_operator_read_account_unit_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobOperatorReadAccountUnitArguments, depth: i32) {
+    let n = v.operation_id.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.operation_id.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "operation_id");
+    out.extend_from_slice(b": ");
+    esc(out, &v.operation_id);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_job_operator_pause_operation_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobOperatorPauseOperationArguments, depth: i32) {
+    let n = v.operation_id.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.operation_id.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "operation_id");
+    out.extend_from_slice(b": ");
+    esc(out, &v.operation_id);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_job_operator_resume_operation_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobOperatorResumeOperationArguments, depth: i32) {
+    let n = v.operation_id.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.operation_id.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "operation_id");
+    out.extend_from_slice(b": ");
+    esc(out, &v.operation_id);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_job_operator_observe_account_inventory_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAJobOperatorObserveAccountInventoryArguments, depth: i32) {
+    let n = v.after.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.after.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "after");
+    out.extend_from_slice(b": ");
+    esc(out, &v.after);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1774,6 +2807,14 @@ fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth
     esc(out, "arguments");
     out.extend_from_slice(b": ");
     out.extend_from_slice(&v.arguments);
+    if let Some(value) = &v.timeout_ms {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -2029,6 +3070,47 @@ impl<'a> Reader<'a> {
             }
         }
         if self.at() != b']' {
+            return self.refuse("malformed");
+        }
+        self.pos += 1;
+        self.depth -= 1;
+        Ok(out)
+    }
+
+    fn raw_map(&mut self) -> ::std::result::Result<::std::collections::BTreeMap<::std::string::String, Raw>, Refusal> {
+        if self.at() != b'{' {
+            return self.refuse("wrong_type");
+        }
+        self.enter()?;
+        self.pos += 1;
+        let mut out = ::std::collections::BTreeMap::new();
+        self.skip_ws();
+        if self.at() != b'}' {
+            loop {
+                self.skip_ws();
+                if self.at() != b'"' {
+                    return self.refuse("malformed");
+                }
+                let k = self.string()?;
+                if out.contains_key(&k) {
+                    return self.refuse("duplicate_key");
+                }
+                self.skip_ws();
+                if self.at() != b':' {
+                    return self.refuse("malformed");
+                }
+                self.pos += 1;
+                self.skip_ws();
+                let v = self.raw_value()?;
+                out.insert(k, v);
+                self.skip_ws();
+                if self.at() != b',' {
+                    break;
+                }
+                self.pos += 1;
+            }
+        }
+        if self.at() != b'}' {
             return self.refuse("malformed");
         }
         self.pos += 1;
@@ -2388,6 +3470,78 @@ fn decode_submission(r: &mut Reader) -> ::std::result::Result<Submission, Refusa
     })
 }
 
+fn decode_submission_with_extensions(r: &mut Reader) -> ::std::result::Result<SubmissionWithExtensions, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_submission: Submission = ::std::default::Default::default();
+    let mut field_extensions: ::std::collections::BTreeMap<::std::string::String, Raw> = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "submission" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_submission = decode_submission(r)?;
+                }
+                "extensions" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_extensions = r.raw_map()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_extensions.len();
+    if n > 8 { return r.refuse("bad_value"); }
+    for oa_element in field_extensions.keys() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_extensions.keys() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    Ok(SubmissionWithExtensions {
+        submission: field_submission,
+        extensions: field_extensions,
+    })
+}
+
 fn decode_receipt(r: &mut Reader) -> ::std::result::Result<Receipt, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -2688,6 +3842,291 @@ fn decode_cancellation_result(r: &mut Reader) -> ::std::result::Result<Cancellat
     };
     Ok(CancellationResult {
         outcome: field_outcome,
+    })
+}
+
+fn decode_set_member(r: &mut Reader) -> ::std::result::Result<SetMember, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_submission: Submission = ::std::default::Default::default();
+    let mut field_parent: ::std::string::String = ::std::default::Default::default();
+    let mut field_after: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut field_on: ::std::option::Option<::std::string::String> = None;
+    let mut field_extensions: ::std::collections::BTreeMap<::std::string::String, Raw> = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "submission" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_submission = decode_submission(r)?;
+                }
+                "parent" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_parent = r.string()?;
+                }
+                "after" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_after = r.str_list()?;
+                }
+                "on" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_on = Some(r.string()?);
+                }
+                "extensions" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_extensions = r.raw_map()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_parent.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_parent.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_after.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    for oa_element in field_after.iter() {
+    let n = oa_element.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_after.iter() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    let n = field_extensions.len();
+    if n > 8 { return r.refuse("bad_value"); }
+    for oa_element in field_extensions.keys() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_extensions.keys() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    let field_on = match field_on {
+        Some(name) => match DependencyOn::from_wire(&name) {
+            Some(value) => Some(value),
+            None => return r.refuse("bad_enum"),
+        },
+        None => None,
+    };
+    Ok(SetMember {
+        submission: field_submission,
+        parent: field_parent,
+        after: field_after,
+        on: field_on,
+        extensions: field_extensions,
+    })
+}
+
+fn decode_job_set(r: &mut Reader) -> ::std::result::Result<JobSet, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_members: ::std::vec::Vec<SetMember> = ::std::default::Default::default();
+    let mut field_group: bool = ::std::default::Default::default();
+    let mut field_label: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "members" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_members = decode_list(r, decode_set_member)?;
+                }
+                "group" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_group = r.boolean()?;
+                }
+                "label" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_label = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_members.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    let n = field_label.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    Ok(JobSet {
+        members: field_members,
+        group: field_group,
+        label: field_label,
+    })
+}
+
+fn decode_set_acceptance(r: &mut Reader) -> ::std::result::Result<SetAcceptance, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_receipts: ::std::vec::Vec<Receipt> = ::std::default::Default::default();
+    let mut field_reason: ::std::string::String = ::std::default::Default::default();
+    let mut field_group: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "receipts" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_receipts = decode_list(r, decode_receipt)?;
+                }
+                "reason" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_reason = r.string()?;
+                }
+                "group" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_group = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_receipts.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let n = field_reason.len();
+    if n > 4096 { return r.refuse("bad_value"); }
+    let n = field_group.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_group.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(AcceptanceOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(SetAcceptance {
+        outcome: field_outcome,
+        receipts: field_receipts,
+        reason: field_reason,
+        group: field_group,
     })
 }
 
@@ -3336,6 +4775,183 @@ fn decode_work_observation(r: &mut Reader) -> ::std::result::Result<WorkObservat
     })
 }
 
+fn decode_tree_node(r: &mut Reader) -> ::std::result::Result<TreeNode, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_snapshot: ::std::option::Option<OperationSnapshot> = None;
+    let mut field_parent: ::std::string::String = ::std::default::Default::default();
+    let mut field_group: ::std::string::String = ::std::default::Default::default();
+    let mut field_depth: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "snapshot" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_snapshot = Some(decode_operation_snapshot(r)?);
+                }
+                "parent" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_parent = r.string()?;
+                }
+                "group" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_group = r.string()?;
+                }
+                "depth" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_depth = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 11 != 11 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_snapshot) = field_snapshot else {
+        return r.refuse("missing_field");
+    };
+    let n = field_parent.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_parent.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_group.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_group.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=256).contains(&field_depth) { return r.refuse("bad_value"); }
+    Ok(TreeNode {
+        snapshot: field_snapshot,
+        parent: field_parent,
+        group: field_group,
+        depth: field_depth,
+    })
+}
+
+fn decode_work_tree(r: &mut Reader) -> ::std::result::Result<WorkTree, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_progress: WorkProgress = ::std::default::Default::default();
+    let mut field_nodes: ::std::vec::Vec<TreeNode> = ::std::default::Default::default();
+    let mut field_complete: bool = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "progress" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_progress = decode_work_progress(r)?;
+                }
+                "nodes" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_nodes = decode_list(r, decode_tree_node)?;
+                }
+                "complete" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_complete = r.boolean()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 15 != 15 {
+        return r.refuse("missing_field");
+    }
+    let n = field_nodes.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(ObservationOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(WorkTree {
+        outcome: field_outcome,
+        progress: field_progress,
+        nodes: field_nodes,
+        complete: field_complete,
+    })
+}
+
 fn decode_inventory_page(r: &mut Reader) -> ::std::result::Result<InventoryPage, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3420,6 +5036,75 @@ fn decode_inventory_page(r: &mut Reader) -> ::std::result::Result<InventoryPage,
     })
 }
 
+fn decode_inventory_observation(r: &mut Reader) -> ::std::result::Result<InventoryObservation, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_next: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "next" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_next = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_next.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_next.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(InventoryObservationOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(InventoryObservation {
+        outcome: field_outcome,
+        next: field_next,
+    })
+}
+
 fn decode_operator_cancellation(r: &mut Reader) -> ::std::result::Result<OperatorCancellation, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3474,6 +5159,297 @@ fn decode_operator_cancellation(r: &mut Reader) -> ::std::result::Result<Operato
     };
     Ok(OperatorCancellation {
         outcome: field_outcome,
+    })
+}
+
+fn decode_operator_intent(r: &mut Reader) -> ::std::result::Result<OperatorIntent, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(OperatorIntentOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(OperatorIntent {
+        outcome: field_outcome,
+    })
+}
+
+fn decode_work_unit(r: &mut Reader) -> ::std::result::Result<WorkUnit, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_head: ::std::string::String = ::std::default::Default::default();
+    let mut field_group: bool = ::std::default::Default::default();
+    let mut field_state: ::std::option::Option<::std::string::String> = None;
+    let mut field_progress: WorkProgress = ::std::default::Default::default();
+    let mut field_operations: i64 = ::std::default::Default::default();
+    let mut field_complete: bool = ::std::default::Default::default();
+    let mut field_cancellation_requested: bool = ::std::default::Default::default();
+    let mut field_label: ::std::string::String = ::std::default::Default::default();
+    let mut field_waiting: ::std::string::String = ::std::default::Default::default();
+    let mut field_failure: ::std::option::Option<WorkFailure> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "head" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_head = r.string()?;
+                }
+                "group" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_group = r.boolean()?;
+                }
+                "state" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_state = Some(r.string()?);
+                }
+                "progress" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_progress = decode_work_progress(r)?;
+                }
+                "operations" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_operations = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "complete" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_complete = r.boolean()?;
+                }
+                "cancellation_requested" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_cancellation_requested = r.boolean()?;
+                }
+                "label" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_label = r.string()?;
+                }
+                "waiting" => {
+                    if seen & 256 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 256;
+                    field_waiting = r.string()?;
+                }
+                "failure" => {
+                    if seen & 512 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 512;
+                    field_failure = Some(decode_work_failure(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 127 != 127 {
+        return r.refuse("missing_field");
+    }
+    let n = field_head.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_head.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(1..=256).contains(&field_operations) { return r.refuse("bad_value"); }
+    let n = field_label.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    let n = field_waiting.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let Some(field_state) = field_state.as_deref().and_then(WorkState::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(WorkUnit {
+        head: field_head,
+        group: field_group,
+        state: field_state,
+        progress: field_progress,
+        operations: field_operations,
+        complete: field_complete,
+        cancellation_requested: field_cancellation_requested,
+        label: field_label,
+        waiting: field_waiting,
+        failure: field_failure,
+    })
+}
+
+fn decode_work_unit_page(r: &mut Reader) -> ::std::result::Result<WorkUnitPage, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_units: ::std::vec::Vec<WorkUnit> = ::std::default::Default::default();
+    let mut field_next: ::std::string::String = ::std::default::Default::default();
+    let mut field_complete: bool = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "units" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_units = decode_list(r, decode_work_unit)?;
+                }
+                "next" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_next = r.string()?;
+                }
+                "complete" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_complete = r.boolean()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 15 != 15 {
+        return r.refuse("missing_field");
+    }
+    let n = field_units.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let n = field_next.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(InventoryOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(WorkUnitPage {
+        outcome: field_outcome,
+        units: field_units,
+        next: field_next,
+        complete: field_complete,
     })
 }
 
@@ -3662,6 +5638,114 @@ fn decode_oa_recoverable_acceptance_cancel_work_arguments(r: &mut Reader) -> ::s
     }
     Ok(OARecoverableAcceptanceCancelWorkArguments {
         identity: field_identity,
+    })
+}
+
+fn decode_oa_recoverable_acceptance_submit_set_arguments(r: &mut Reader) -> ::std::result::Result<OARecoverableAcceptanceSubmitSetArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_job_set: JobSet = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "job_set" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_job_set = decode_job_set(r)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    Ok(OARecoverableAcceptanceSubmitSetArguments {
+        job_set: field_job_set,
+    })
+}
+
+fn decode_oa_recoverable_acceptance_submit_with_extensions_arguments(r: &mut Reader) -> ::std::result::Result<OARecoverableAcceptanceSubmitWithExtensionsArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_request: SubmissionWithExtensions = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "request" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_request = decode_submission_with_extensions(r)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    Ok(OARecoverableAcceptanceSubmitWithExtensionsArguments {
+        request: field_request,
     })
 }
 
@@ -3930,6 +6014,202 @@ fn decode_oa_operation_control_link_result_arguments(r: &mut Reader) -> ::std::r
     })
 }
 
+fn decode_oa_operation_control_children_arguments(r: &mut Reader) -> ::std::result::Result<OAOperationControlChildrenArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_parent: RequestIdentity = ::std::default::Default::default();
+    let mut field_cursor: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "parent" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_parent = decode_request_identity(r)?;
+                }
+                "cursor" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_cursor = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_cursor.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_cursor.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OAOperationControlChildrenArguments {
+        parent: field_parent,
+        cursor: field_cursor,
+    })
+}
+
+fn decode_oa_operation_control_tree_arguments(r: &mut Reader) -> ::std::result::Result<OAOperationControlTreeArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_identity: RequestIdentity = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "identity" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_identity = decode_request_identity(r)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    Ok(OAOperationControlTreeArguments {
+        identity: field_identity,
+    })
+}
+
+fn decode_oa_operation_control_follow_job_arguments(r: &mut Reader) -> ::std::result::Result<OAOperationControlFollowJobArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_identity: RequestIdentity = ::std::default::Default::default();
+    let mut field_after: ::std::string::String = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "identity" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_identity = decode_request_identity(r)?;
+                }
+                "after" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_after = r.string()?;
+                }
+                "wait_ms" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OAOperationControlFollowJobArguments {
+        identity: field_identity,
+        after: field_after,
+        wait_ms: field_wait_ms,
+    })
+}
+
 fn decode_oa_job_inventory_list_work_arguments(r: &mut Reader) -> ::std::result::Result<OAJobInventoryListWorkArguments, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3990,6 +6270,73 @@ fn decode_oa_job_inventory_list_work_arguments(r: &mut Reader) -> ::std::result:
     Ok(OAJobInventoryListWorkArguments {
         cursor: field_cursor,
         limit: field_limit,
+    })
+}
+
+fn decode_oa_job_inventory_observe_inventory_arguments(r: &mut Reader) -> ::std::result::Result<OAJobInventoryObserveInventoryArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_after: ::std::string::String = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "after" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_after = r.string()?;
+                }
+                "wait_ms" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OAJobInventoryObserveInventoryArguments {
+        after: field_after,
+        wait_ms: field_wait_ms,
     })
 }
 
@@ -4110,6 +6457,309 @@ fn decode_oa_job_operator_cancel_operation_arguments(r: &mut Reader) -> ::std::r
     })
 }
 
+fn decode_oa_job_operator_list_account_units_arguments(r: &mut Reader) -> ::std::result::Result<OAJobOperatorListAccountUnitsArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_cursor: ::std::string::String = ::std::default::Default::default();
+    let mut field_limit: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "cursor" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_cursor = r.string()?;
+                }
+                "limit" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_limit = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_cursor.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    Ok(OAJobOperatorListAccountUnitsArguments {
+        cursor: field_cursor,
+        limit: field_limit,
+    })
+}
+
+fn decode_oa_job_operator_read_account_unit_arguments(r: &mut Reader) -> ::std::result::Result<OAJobOperatorReadAccountUnitArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_operation_id: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "operation_id" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_operation_id = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_operation_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_operation_id.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OAJobOperatorReadAccountUnitArguments {
+        operation_id: field_operation_id,
+    })
+}
+
+fn decode_oa_job_operator_pause_operation_arguments(r: &mut Reader) -> ::std::result::Result<OAJobOperatorPauseOperationArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_operation_id: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "operation_id" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_operation_id = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_operation_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_operation_id.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OAJobOperatorPauseOperationArguments {
+        operation_id: field_operation_id,
+    })
+}
+
+fn decode_oa_job_operator_resume_operation_arguments(r: &mut Reader) -> ::std::result::Result<OAJobOperatorResumeOperationArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_operation_id: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "operation_id" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_operation_id = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_operation_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_operation_id.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OAJobOperatorResumeOperationArguments {
+        operation_id: field_operation_id,
+    })
+}
+
+fn decode_oa_job_operator_observe_account_inventory_arguments(r: &mut Reader) -> ::std::result::Result<OAJobOperatorObserveAccountInventoryArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_after: ::std::string::String = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "after" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_after = r.string()?;
+                }
+                "wait_ms" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OAJobOperatorObserveAccountInventoryArguments {
+        after: field_after,
+        wait_ms: field_wait_ms,
+    })
+}
+
 fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFrame, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -4120,6 +6770,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
     let mut field_service: ::std::string::String = ::std::default::Default::default();
     let mut field_method: ::std::string::String = ::std::default::Default::default();
     let mut field_arguments: Raw = ::std::default::Default::default();
+    let mut field_timeout_ms: ::std::option::Option<i64> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -4164,6 +6815,13 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
                     seen |= 8;
                     field_arguments = r.raw_value()?;
                 }
+                "timeout_ms" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_timeout_ms = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     return r.refuse("unknown_field");
                 }
@@ -4188,6 +6846,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
         service: field_service,
         method: field_method,
         arguments: field_arguments,
+        timeout_ms: field_timeout_ms,
     })
 }
 
@@ -4569,6 +7228,120 @@ fn decode_oa_recoverable_acceptance_cancel_work_result(r: &mut Reader) -> ::std:
     })
 }
 
+fn decode_oa_recoverable_acceptance_submit_set_result(r: &mut Reader) -> ::std::result::Result<OARecoverableAcceptanceSubmitSetResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<SetAcceptance> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_set_acceptance(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OARecoverableAcceptanceSubmitSetResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_recoverable_acceptance_submit_with_extensions_result(r: &mut Reader) -> ::std::result::Result<OARecoverableAcceptanceSubmitWithExtensionsResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<AcceptanceResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_acceptance_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OARecoverableAcceptanceSubmitWithExtensionsResult {
+        value: field_value,
+    })
+}
+
 fn decode_oa_operation_control_observe_work_result(r: &mut Reader) -> ::std::result::Result<OAOperationControlObserveWorkResult, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -4797,6 +7570,177 @@ fn decode_oa_operation_control_link_result_result(r: &mut Reader) -> ::std::resu
     })
 }
 
+fn decode_oa_operation_control_children_result(r: &mut Reader) -> ::std::result::Result<OAOperationControlChildrenResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<InventoryPage> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_inventory_page(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAOperationControlChildrenResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_operation_control_tree_result(r: &mut Reader) -> ::std::result::Result<OAOperationControlTreeResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<WorkTree> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_work_tree(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAOperationControlTreeResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_operation_control_follow_job_result(r: &mut Reader) -> ::std::result::Result<OAOperationControlFollowJobResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<WorkObservation> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_work_observation(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAOperationControlFollowJobResult {
+        value: field_value,
+    })
+}
+
 fn decode_oa_job_inventory_list_work_result(r: &mut Reader) -> ::std::result::Result<OAJobInventoryListWorkResult, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -4850,6 +7794,63 @@ fn decode_oa_job_inventory_list_work_result(r: &mut Reader) -> ::std::result::Re
         return r.refuse("missing_field");
     };
     Ok(OAJobInventoryListWorkResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_job_inventory_observe_inventory_result(r: &mut Reader) -> ::std::result::Result<OAJobInventoryObserveInventoryResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<InventoryObservation> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_inventory_observation(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAJobInventoryObserveInventoryResult {
         value: field_value,
     })
 }
@@ -4968,6 +7969,291 @@ fn decode_oa_job_operator_cancel_operation_result(r: &mut Reader) -> ::std::resu
     })
 }
 
+fn decode_oa_job_operator_list_account_units_result(r: &mut Reader) -> ::std::result::Result<OAJobOperatorListAccountUnitsResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<WorkUnitPage> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_work_unit_page(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAJobOperatorListAccountUnitsResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_job_operator_read_account_unit_result(r: &mut Reader) -> ::std::result::Result<OAJobOperatorReadAccountUnitResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<WorkTree> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_work_tree(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAJobOperatorReadAccountUnitResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_job_operator_pause_operation_result(r: &mut Reader) -> ::std::result::Result<OAJobOperatorPauseOperationResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<OperatorIntent> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_operator_intent(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAJobOperatorPauseOperationResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_job_operator_resume_operation_result(r: &mut Reader) -> ::std::result::Result<OAJobOperatorResumeOperationResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<OperatorIntent> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_operator_intent(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAJobOperatorResumeOperationResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_job_operator_observe_account_inventory_result(r: &mut Reader) -> ::std::result::Result<OAJobOperatorObserveAccountInventoryResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<InventoryObservation> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_inventory_observation(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAJobOperatorObserveAccountInventoryResult {
+        value: field_value,
+    })
+}
+
 pub fn decode(data: &[u8]) -> ::std::result::Result<AcceptanceResult, Refusal> {
     let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
@@ -5014,6 +8300,24 @@ impl JsonRecord for Submission {
         let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
         r.skip_ws();
         let v = decode_submission(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SubmissionWithExtensions {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_submission_with_extensions(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_submission_with_extensions(&mut r)?;
         r.skip_ws();
         if r.pos < r.buf.len() {
             return r.refuse("trailing_bytes");
@@ -5086,6 +8390,60 @@ impl JsonRecord for CancellationResult {
         let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
         r.skip_ws();
         let v = decode_cancellation_result(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SetMember {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_member(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_set_member(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for JobSet {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_job_set(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_job_set(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for SetAcceptance {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_acceptance(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_set_acceptance(&mut r)?;
         r.skip_ws();
         if r.pos < r.buf.len() {
             return r.refuse("trailing_bytes");
@@ -5238,6 +8596,42 @@ impl JsonRecord for WorkObservation {
     }
 }
 
+impl JsonRecord for TreeNode {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_tree_node(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_tree_node(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for WorkTree {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_work_tree(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_work_tree(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 impl JsonRecord for InventoryPage {
     fn to_json(&self) -> ::std::vec::Vec<u8> {
         let mut out = ::std::vec::Vec::new();
@@ -5248,6 +8642,24 @@ impl JsonRecord for InventoryPage {
         let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
         r.skip_ws();
         let v = decode_inventory_page(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for InventoryObservation {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_inventory_observation(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_inventory_observation(&mut r)?;
         r.skip_ws();
         if r.pos < r.buf.len() {
             return r.refuse("trailing_bytes");
@@ -5274,12 +8686,120 @@ impl JsonRecord for OperatorCancellation {
     }
 }
 
+impl JsonRecord for OperatorIntent {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_operator_intent(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_operator_intent(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for WorkUnit {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_work_unit(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_work_unit(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for WorkUnitPage {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_work_unit_page(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_work_unit_page(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 fn service_check_request_identity(_v: &RequestIdentity) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
 
 fn service_check_submission(v: &Submission) -> ::std::result::Result<(), Refusal> {
     service_check_request_identity(&v.identity)?;
+    Ok(())
+}
+
+fn service_check_submission_with_extensions(v: &SubmissionWithExtensions) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.extensions.len();
+    if n > 8 { return r.refuse("bad_value"); }
+    for oa_element in v.extensions.keys() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in v.extensions.keys() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    service_check_submission(&v.submission)?;
+    Ok(())
+}
+
+fn service_check_set_member(v: &SetMember) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.parent.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.parent.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.after.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    for oa_element in v.after.iter() {
+    let n = oa_element.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in v.after.iter() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    let n = v.extensions.len();
+    if n > 8 { return r.refuse("bad_value"); }
+    for oa_element in v.extensions.keys() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in v.extensions.keys() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    service_check_submission(&v.submission)?;
+    Ok(())
+}
+
+fn service_check_job_set(v: &JobSet) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.members.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    let n = v.label.len();
+    if n != 0 && !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    for value in &v.members {
+        service_check_set_member(value)?;
+    }
     Ok(())
 }
 
@@ -5299,6 +8819,16 @@ fn service_check_oa_recoverable_acceptance_reconcile_arguments(v: &OARecoverable
 
 fn service_check_oa_recoverable_acceptance_cancel_work_arguments(v: &OARecoverableAcceptanceCancelWorkArguments) -> ::std::result::Result<(), Refusal> {
     service_check_request_identity(&v.identity)?;
+    Ok(())
+}
+
+fn service_check_oa_recoverable_acceptance_submit_set_arguments(v: &OARecoverableAcceptanceSubmitSetArguments) -> ::std::result::Result<(), Refusal> {
+    service_check_job_set(&v.job_set)?;
+    Ok(())
+}
+
+fn service_check_oa_recoverable_acceptance_submit_with_extensions_arguments(v: &OARecoverableAcceptanceSubmitWithExtensionsArguments) -> ::std::result::Result<(), Refusal> {
+    service_check_submission_with_extensions(&v.request)?;
     Ok(())
 }
 
@@ -5327,7 +8857,40 @@ fn service_check_oa_operation_control_link_result_arguments(v: &OAOperationContr
     Ok(())
 }
 
+fn service_check_oa_operation_control_children_arguments(v: &OAOperationControlChildrenArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.cursor.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.cursor.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    service_check_request_identity(&v.parent)?;
+    Ok(())
+}
+
+fn service_check_oa_operation_control_tree_arguments(v: &OAOperationControlTreeArguments) -> ::std::result::Result<(), Refusal> {
+    service_check_request_identity(&v.identity)?;
+    Ok(())
+}
+
+fn service_check_oa_operation_control_follow_job_arguments(v: &OAOperationControlFollowJobArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
+    service_check_request_identity(&v.identity)?;
+    Ok(())
+}
+
 fn service_check_oa_job_inventory_list_work_arguments(_v: &OAJobInventoryListWorkArguments) -> ::std::result::Result<(), Refusal> {
+    Ok(())
+}
+
+fn service_check_oa_job_inventory_observe_inventory_arguments(v: &OAJobInventoryObserveInventoryArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
     Ok(())
 }
 
@@ -5336,6 +8899,46 @@ fn service_check_oa_job_operator_list_account_work_arguments(_v: &OAJobOperatorL
 }
 
 fn service_check_oa_job_operator_cancel_operation_arguments(_v: &OAJobOperatorCancelOperationArguments) -> ::std::result::Result<(), Refusal> {
+    Ok(())
+}
+
+fn service_check_oa_job_operator_list_account_units_arguments(v: &OAJobOperatorListAccountUnitsArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.cursor.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_job_operator_read_account_unit_arguments(v: &OAJobOperatorReadAccountUnitArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.operation_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.operation_id.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_job_operator_pause_operation_arguments(v: &OAJobOperatorPauseOperationArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.operation_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.operation_id.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_job_operator_resume_operation_arguments(v: &OAJobOperatorResumeOperationArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.operation_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.operation_id.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_job_operator_observe_account_inventory_arguments(v: &OAJobOperatorObserveAccountInventoryArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    let n = v.after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
     Ok(())
 }
 
@@ -5380,6 +8983,19 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+
 /// Version 1 recoverable acceptance vocabulary, local or remote. Providers must
 /// implement atomic recovery and downstream deduplication before advertising
 /// those guarantees. Legacy
@@ -5401,6 +9017,16 @@ pub trait RecoverableAcceptance {
     /// Authorized explicit work cancellation. Cancelling a transport wait is
     /// never this operation and never relinquishes accepted work ownership.
     fn cancel_work(&self, identity: RequestIdentity) -> ::std::result::Result<CancellationResult, Self::Error>;
+    /// Admit every member or none (JOB-Y2). Each member is decided as Submit of
+    /// its own kind and keeps its own request identity, receipt and
+    /// observation. A replay of the same set returns the original receipts. An
+    /// earlier acceptance@1 provider answers unknown_method.
+    fn submit_set(&self, job_set: JobSet) -> ::std::result::Result<SetAcceptance, Self::Error>;
+    /// Submit with the record extensions the kind declares (JOB-A20). Identity,
+    /// equality, journal and receipt are Submit's: a Submit and a
+    /// SubmitWithExtensions of one identity are one request. An earlier
+    /// acceptance@1 provider answers unknown_method.
+    fn submit_with_extensions(&self, request: SubmissionWithExtensions) -> ::std::result::Result<AcceptanceResult, Self::Error>;
 }
 
 pub struct RecoverableAcceptanceClient<T> {
@@ -5422,9 +9048,8 @@ impl<T: FrameTransport> RecoverableAcceptance for RecoverableAcceptanceClient<T>
     fn get_history_window(&self) -> ::std::result::Result<HistoryWindow, Self::Error> {
         let args = OARecoverableAcceptanceGetHistoryWindowArguments {};
         let arguments = service_encode(&args, service_check_oa_recoverable_acceptance_get_history_window_arguments, enc_oa_recoverable_acceptance_get_history_window_arguments, decode_oa_recoverable_acceptance_get_history_window_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "GetHistoryWindow".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "GetHistoryWindow".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5446,9 +9071,8 @@ impl<T: FrameTransport> RecoverableAcceptance for RecoverableAcceptanceClient<T>
     fn submit(&self, submission: Submission) -> ::std::result::Result<AcceptanceResult, Self::Error> {
         let args = OARecoverableAcceptanceSubmitArguments { submission };
         let arguments = service_encode(&args, service_check_oa_recoverable_acceptance_submit_arguments, enc_oa_recoverable_acceptance_submit_arguments, decode_oa_recoverable_acceptance_submit_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "Submit".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "Submit".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5470,9 +9094,8 @@ impl<T: FrameTransport> RecoverableAcceptance for RecoverableAcceptanceClient<T>
     fn reconcile(&self, identity: RequestIdentity) -> ::std::result::Result<AcceptanceResult, Self::Error> {
         let args = OARecoverableAcceptanceReconcileArguments { identity };
         let arguments = service_encode(&args, service_check_oa_recoverable_acceptance_reconcile_arguments, enc_oa_recoverable_acceptance_reconcile_arguments, decode_oa_recoverable_acceptance_reconcile_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "Reconcile".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "Reconcile".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5494,9 +9117,8 @@ impl<T: FrameTransport> RecoverableAcceptance for RecoverableAcceptanceClient<T>
     fn cancel_work(&self, identity: RequestIdentity) -> ::std::result::Result<CancellationResult, Self::Error> {
         let args = OARecoverableAcceptanceCancelWorkArguments { identity };
         let arguments = service_encode(&args, service_check_oa_recoverable_acceptance_cancel_work_arguments, enc_oa_recoverable_acceptance_cancel_work_arguments, decode_oa_recoverable_acceptance_cancel_work_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "CancelWork".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "CancelWork".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5512,6 +9134,52 @@ impl<T: FrameTransport> RecoverableAcceptance for RecoverableAcceptanceClient<T>
             return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
         }
         let result = service_decode(&reply.payload, decode_oa_recoverable_acceptance_cancel_work_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn submit_set(&self, job_set: JobSet) -> ::std::result::Result<SetAcceptance, Self::Error> {
+        let args = OARecoverableAcceptanceSubmitSetArguments { job_set };
+        let arguments = service_encode(&args, service_check_oa_recoverable_acceptance_submit_set_arguments, enc_oa_recoverable_acceptance_submit_set_arguments, decode_oa_recoverable_acceptance_submit_set_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "SubmitSet".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/acceptance@1" || reply.method != "SubmitSet" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_recoverable_acceptance_submit_set_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn submit_with_extensions(&self, request: SubmissionWithExtensions) -> ::std::result::Result<AcceptanceResult, Self::Error> {
+        let args = OARecoverableAcceptanceSubmitWithExtensionsArguments { request };
+        let arguments = service_encode(&args, service_check_oa_recoverable_acceptance_submit_with_extensions_arguments, enc_oa_recoverable_acceptance_submit_with_extensions_arguments, decode_oa_recoverable_acceptance_submit_with_extensions_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/acceptance@1".into(), method: "SubmitWithExtensions".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/acceptance@1" || reply.method != "SubmitWithExtensions" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_recoverable_acceptance_submit_with_extensions_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
 }
@@ -5542,6 +9210,23 @@ pub trait OperationControl {
     /// parent directory exists, outside the provider's own root, and that does
     /// not exist yet. This call never seals an absent identity (JOB-A17).
     fn link_result(&self, identity: RequestIdentity, destination: ::std::string::String) -> ::std::result::Result<ResultLink, Self::Error>;
+    /// List the direct children of the caller's own operation, at most 64 per
+    /// page, ordered by operation id. Empty cursor starts; next is empty on the
+    /// last page. Children of another scope are never listed (JOB-Y6). An
+    /// earlier operations@1 provider answers unknown_method.
+    fn children(&self, parent: RequestIdentity, cursor: ::std::string::String) -> ::std::result::Result<InventoryPage, Self::Error>;
+    /// Observe the caller's own operation with its descendants and their
+    /// rolled-up progress (JOB-Y7). An earlier operations@1 provider answers
+    /// unknown_method.
+    fn tree(&self, identity: RequestIdentity) -> ::std::result::Result<WorkTree, Self::Error>;
+    /// FollowWork's form for the job's own state (JOB-N3): wait at most 30000ms
+    /// for a change of the operation's state, lease owner or error. Progress
+    /// alone and changes of descendants are no change. Recheck receiving
+    /// authority after every read and wake. Provider restart gives gap; a
+    /// foreign scope or identity cursor is forbidden. Cancellation ends only
+    /// this read. An earlier operations@1 provider's unknown_method reads
+    /// unsupported.
+    fn follow_job(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<WorkObservation, Self::Error>;
 }
 
 pub struct OperationControlClient<T> {
@@ -5563,9 +9248,8 @@ impl<T: FrameTransport> OperationControl for OperationControlClient<T> {
     fn observe_work(&self, identity: RequestIdentity) -> ::std::result::Result<ObservationResult, Self::Error> {
         let args = OAOperationControlObserveWorkArguments { identity };
         let arguments = service_encode(&args, service_check_oa_operation_control_observe_work_arguments, enc_oa_operation_control_observe_work_arguments, decode_oa_operation_control_observe_work_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "ObserveWork".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "ObserveWork".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5587,9 +9271,8 @@ impl<T: FrameTransport> OperationControl for OperationControlClient<T> {
     fn follow_work(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<WorkObservation, Self::Error> {
         let args = OAOperationControlFollowWorkArguments { identity, after, wait_ms };
         let arguments = service_encode(&args, service_check_oa_operation_control_follow_work_arguments, enc_oa_operation_control_follow_work_arguments, decode_oa_operation_control_follow_work_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "FollowWork".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "FollowWork".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5611,9 +9294,8 @@ impl<T: FrameTransport> OperationControl for OperationControlClient<T> {
     fn read_result(&self, identity: RequestIdentity, offset: i64, max_bytes: i64) -> ::std::result::Result<ResultRead, Self::Error> {
         let args = OAOperationControlReadResultArguments { identity, offset, max_bytes };
         let arguments = service_encode(&args, service_check_oa_operation_control_read_result_arguments, enc_oa_operation_control_read_result_arguments, decode_oa_operation_control_read_result_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "ReadResult".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "ReadResult".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5635,9 +9317,8 @@ impl<T: FrameTransport> OperationControl for OperationControlClient<T> {
     fn link_result(&self, identity: RequestIdentity, destination: ::std::string::String) -> ::std::result::Result<ResultLink, Self::Error> {
         let args = OAOperationControlLinkResultArguments { identity, destination };
         let arguments = service_encode(&args, service_check_oa_operation_control_link_result_arguments, enc_oa_operation_control_link_result_arguments, decode_oa_operation_control_link_result_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "LinkResult".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "LinkResult".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5655,6 +9336,75 @@ impl<T: FrameTransport> OperationControl for OperationControlClient<T> {
         let result = service_decode(&reply.payload, decode_oa_operation_control_link_result_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
+
+    fn children(&self, parent: RequestIdentity, cursor: ::std::string::String) -> ::std::result::Result<InventoryPage, Self::Error> {
+        let args = OAOperationControlChildrenArguments { parent, cursor };
+        let arguments = service_encode(&args, service_check_oa_operation_control_children_arguments, enc_oa_operation_control_children_arguments, decode_oa_operation_control_children_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "Children".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operations@1" || reply.method != "Children" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_operation_control_children_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn tree(&self, identity: RequestIdentity) -> ::std::result::Result<WorkTree, Self::Error> {
+        let args = OAOperationControlTreeArguments { identity };
+        let arguments = service_encode(&args, service_check_oa_operation_control_tree_arguments, enc_oa_operation_control_tree_arguments, decode_oa_operation_control_tree_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "Tree".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operations@1" || reply.method != "Tree" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_operation_control_tree_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn follow_job(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<WorkObservation, Self::Error> {
+        let args = OAOperationControlFollowJobArguments { identity, after, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_operation_control_follow_job_arguments, enc_oa_operation_control_follow_job_arguments, decode_oa_operation_control_follow_job_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operations@1".into(), method: "FollowJob".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operations@1" || reply.method != "FollowJob" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_operation_control_follow_job_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
 }
 
 impl<T: FrameTransport> OperationControlClient<T> {
@@ -5664,6 +9414,19 @@ impl<T: FrameTransport> OperationControlClient<T> {
             if _observe_closed {return None;}
             if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
             let _observe_result=self.follow_work(identity.clone(),after.clone(),wait_ms);
+            if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
+            Some(_observe_result)
+        })
+    }
+}
+
+impl<T: FrameTransport> OperationControlClient<T> {
+    pub fn follow_job_pages(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<WorkObservation,CallError<T::Error>>> + '_ {
+        let mut after=after; let mut _observe_invalid=!(0..=30000).contains(&wait_ms); let mut _observe_closed=false;
+        ::std::iter::from_fn(move || {
+            if _observe_closed {return None;}
+            if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
+            let _observe_result=self.follow_job(identity.clone(),after.clone(),wait_ms);
             if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
             Some(_observe_result)
         })
@@ -5689,6 +9452,13 @@ pub trait JobInventory {
     /// unavailable rather than falsely complete. No subscription or retention
     /// protocol is supplied.
     fn list_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error>;
+    /// Wait at most 30000ms for a change ListWork would answer differently for
+    /// the authenticated acceptance scope, through the job store's change
+    /// events and watch.Gate (JOB-N4). Authorization is ListWork's, rechecked
+    /// after every read and wake. Provider restart or a foreign scope cursor
+    /// gives gap. Cancellation ends only this read. An earlier inventory@1
+    /// provider answers unknown_method.
+    fn observe_inventory(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<InventoryObservation, Self::Error>;
 }
 
 pub struct JobInventoryClient<T> {
@@ -5710,9 +9480,8 @@ impl<T: FrameTransport> JobInventory for JobInventoryClient<T> {
     fn list_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error> {
         let args = OAJobInventoryListWorkArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_job_inventory_list_work_arguments, enc_oa_job_inventory_list_work_arguments, decode_oa_job_inventory_list_work_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/inventory@1".into(), method: "ListWork".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/inventory@1".into(), method: "ListWork".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5729,6 +9498,42 @@ impl<T: FrameTransport> JobInventory for JobInventoryClient<T> {
         }
         let result = service_decode(&reply.payload, decode_oa_job_inventory_list_work_result).map_err(CallError::Refusal)?;
         Ok(result.value)
+    }
+
+    fn observe_inventory(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<InventoryObservation, Self::Error> {
+        let args = OAJobInventoryObserveInventoryArguments { after, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_job_inventory_observe_inventory_arguments, enc_oa_job_inventory_observe_inventory_arguments, decode_oa_job_inventory_observe_inventory_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/inventory@1".into(), method: "ObserveInventory".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/inventory@1" || reply.method != "ObserveInventory" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_job_inventory_observe_inventory_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+}
+
+impl<T: FrameTransport> JobInventoryClient<T> {
+    pub fn observe_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,CallError<T::Error>>> + '_ {
+        let mut after=after; let mut _observe_invalid=!(0..=30000).contains(&wait_ms); let mut _observe_closed=false;
+        ::std::iter::from_fn(move || {
+            if _observe_closed {return None;}
+            if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
+            let _observe_result=self.observe_inventory(after.clone(),wait_ms);
+            if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
+            Some(_observe_result)
+        })
     }
 }
 
@@ -5755,6 +9560,49 @@ pub trait JobOperator {
     /// (JOB-A13). The intent records the caller's scope. Observe the operation
     /// through its submitter or ListAccountWork for its terminal state.
     fn cancel_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorCancellation, Self::Error>;
+    /// List the units of accepted work of every caller scope of this provider,
+    /// one entry per unit at its head, under ListAccountWork's limit, session,
+    /// replay and gap rules; limit is 1..64 units. A cursor is bound to the
+    /// caller and to this listing: it never continues ListWork or
+    /// ListAccountWork, and theirs never continue it. Each call reads at most
+    /// 256 records, counting every node of every unit it reports; a page ends
+    /// at a unit boundary, and its first unit is always reported. Each call is
+    /// decided by the rule abstraction.job/inventory.read on
+    /// abstraction.job/acceptance@1 before any record is read (JOB-Y10). An
+    /// earlier operator@1 provider answers unknown_method.
+    fn list_account_units(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<WorkUnitPage, Self::Error>;
+    /// Observe the unit holding this operation id, under CancelOperation's id
+    /// rules: its nodes depth first, at most 256, with the unit's rolled-up
+    /// progress. In a group unit the members are depth 0, in operation id
+    /// order, each followed by its descendants. A malformed id is invalid; an
+    /// id the provider does not hold is unknown. Each call is decided by the
+    /// rule abstraction.job/inventory.read on abstraction.job/acceptance@1
+    /// before any record is read, so a refused caller learns nothing about the
+    /// id (JOB-Y10). An earlier operator@1 provider answers unknown_method.
+    fn read_account_unit(&self, operation_id: ::std::string::String) -> ::std::result::Result<WorkTree, Self::Error>;
+    /// Record pause intent on the operation with this id and on what
+    /// CancelOperation reaches from it inside its unit: its unfinished
+    /// descendants, and for a group member the group's unfinished members
+    /// (JOB-Y9). Intent lands only on operations whose kind honours pause;
+    /// cancel intent is kept. The id follows CancelOperation's rules. Each call
+    /// is decided by the rule abstraction.job/acceptance.cancel on
+    /// abstraction.job/acceptance@1 before any record is read, and the intent
+    /// records the caller's scope (JOB-A21). An earlier operator@1 provider
+    /// answers unknown_method.
+    fn pause_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorIntent, Self::Error>;
+    /// Record run intent on what PauseOperation reaches from this id, under its
+    /// rules and its rule abstraction.job/acceptance.cancel (JOB-A21). An
+    /// earlier operator@1 provider answers unknown_method.
+    fn resume_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorIntent, Self::Error>;
+    /// Wait at most 30000ms for a change ListAccountWork or ListAccountUnits
+    /// would answer differently, through the job store's change events and
+    /// watch.Gate (JOB-N4). Each call is decided by the rule
+    /// abstraction.job/inventory.read on abstraction.job/acceptance@1 before
+    /// any record is read, and the decision is rechecked after every read and
+    /// wake. Provider restart or a foreign caller cursor gives gap.
+    /// Cancellation ends only this read. An earlier operator@1 provider answers
+    /// unknown_method.
+    fn observe_account_inventory(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<InventoryObservation, Self::Error>;
 }
 
 pub struct JobOperatorClient<T> {
@@ -5776,9 +9624,8 @@ impl<T: FrameTransport> JobOperator for JobOperatorClient<T> {
     fn list_account_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error> {
         let args = OAJobOperatorListAccountWorkArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_job_operator_list_account_work_arguments, enc_oa_job_operator_list_account_work_arguments, decode_oa_job_operator_list_account_work_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "ListAccountWork".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "ListAccountWork".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5800,9 +9647,8 @@ impl<T: FrameTransport> JobOperator for JobOperatorClient<T> {
     fn cancel_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorCancellation, Self::Error> {
         let args = OAJobOperatorCancelOperationArguments { operation_id };
         let arguments = service_encode(&args, service_check_oa_job_operator_cancel_operation_arguments, enc_oa_job_operator_cancel_operation_arguments, decode_oa_job_operator_cancel_operation_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "CancelOperation".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "CancelOperation".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -5820,6 +9666,150 @@ impl<T: FrameTransport> JobOperator for JobOperatorClient<T> {
         let result = service_decode(&reply.payload, decode_oa_job_operator_cancel_operation_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
+
+    fn list_account_units(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<WorkUnitPage, Self::Error> {
+        let args = OAJobOperatorListAccountUnitsArguments { cursor, limit };
+        let arguments = service_encode(&args, service_check_oa_job_operator_list_account_units_arguments, enc_oa_job_operator_list_account_units_arguments, decode_oa_job_operator_list_account_units_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "ListAccountUnits".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operator@1" || reply.method != "ListAccountUnits" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_job_operator_list_account_units_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn read_account_unit(&self, operation_id: ::std::string::String) -> ::std::result::Result<WorkTree, Self::Error> {
+        let args = OAJobOperatorReadAccountUnitArguments { operation_id };
+        let arguments = service_encode(&args, service_check_oa_job_operator_read_account_unit_arguments, enc_oa_job_operator_read_account_unit_arguments, decode_oa_job_operator_read_account_unit_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "ReadAccountUnit".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operator@1" || reply.method != "ReadAccountUnit" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_job_operator_read_account_unit_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn pause_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorIntent, Self::Error> {
+        let args = OAJobOperatorPauseOperationArguments { operation_id };
+        let arguments = service_encode(&args, service_check_oa_job_operator_pause_operation_arguments, enc_oa_job_operator_pause_operation_arguments, decode_oa_job_operator_pause_operation_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "PauseOperation".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operator@1" || reply.method != "PauseOperation" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_job_operator_pause_operation_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn resume_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OperatorIntent, Self::Error> {
+        let args = OAJobOperatorResumeOperationArguments { operation_id };
+        let arguments = service_encode(&args, service_check_oa_job_operator_resume_operation_arguments, enc_oa_job_operator_resume_operation_arguments, decode_oa_job_operator_resume_operation_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "ResumeOperation".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operator@1" || reply.method != "ResumeOperation" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_job_operator_resume_operation_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn observe_account_inventory(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<InventoryObservation, Self::Error> {
+        let args = OAJobOperatorObserveAccountInventoryArguments { after, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_job_operator_observe_account_inventory_arguments, enc_oa_job_operator_observe_account_inventory_arguments, decode_oa_job_operator_observe_account_inventory_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.job/operator@1".into(), method: "ObserveAccountInventory".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.job/operator@1" || reply.method != "ObserveAccountInventory" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_job_operator_observe_account_inventory_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+}
+
+impl<T: FrameTransport> JobOperatorClient<T> {
+    pub fn observe_account_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,CallError<T::Error>>> + '_ {
+        let mut after=after; let mut _observe_invalid=!(0..=30000).contains(&wait_ms); let mut _observe_closed=false;
+        ::std::iter::from_fn(move || {
+            if _observe_closed {return None;}
+            if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
+            let _observe_result=self.observe_account_inventory(after.clone(),wait_ms);
+            if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
+            Some(_observe_result)
+        })
+    }
+}
+
+/// A fresh key for the keyed methods of abstraction.job/acceptance@1: 32 base64url characters from 24 random bytes.
+/// Keep the key to retry the same request; a new operation needs a new key.
+pub fn new_idempotency_key() -> ::std::io::Result<String> {
+    let mut nonce = [0u8; 24];
+    ::abstraction_frame::random_bytes(&mut nonce)?;
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::with_capacity(32);
+    for chunk in nonce.chunks(3) {
+        let v = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        for shift in [18u32, 12, 6, 0] {
+            text.push(char::from(ALPHABET[((v >> shift) & 63) as usize]));
+        }
+    }
+    Ok(text)
 }
 
 fn named_encode_request_identity(v: &RequestIdentity, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
@@ -5928,6 +9918,63 @@ pub fn encode_submission_document(v: &Submission) -> ::std::result::Result<::std
 
 pub fn decode_submission_document(data: &[u8]) -> ::std::result::Result<Submission, Refusal> {
     let (v, n) = decode_submission_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_submission_with_extensions(v: &SubmissionWithExtensions, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_submission_with_extensions(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_submission_with_extensions_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SubmissionWithExtensions, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_submission_with_extensions(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_submission_with_extensions(v: &SubmissionWithExtensions, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_submission_with_extensions(v, depth)?;
+    decode_submission_with_extensions_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_submission_with_extensions_at(v: &SubmissionWithExtensions, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_submission_with_extensions(v, depth)?;
+    decode_submission_with_extensions_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_submission_with_extensions_document(v: &SubmissionWithExtensions) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_submission_with_extensions_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_submission_with_extensions_document(data: &[u8]) -> ::std::result::Result<SubmissionWithExtensions, Refusal> {
+    let (v, n) = decode_submission_with_extensions_at(data, 0, DEPTH_LIMIT)?;
     let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
     if r.pos != data.len() {
@@ -6156,6 +10203,177 @@ pub fn encode_cancellation_result_document(v: &CancellationResult) -> ::std::res
 
 pub fn decode_cancellation_result_document(data: &[u8]) -> ::std::result::Result<CancellationResult, Refusal> {
     let (v, n) = decode_cancellation_result_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_set_member(v: &SetMember, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_member(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_set_member_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SetMember, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_set_member(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_set_member(v: &SetMember, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_member(v, depth)?;
+    decode_set_member_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_set_member_at(v: &SetMember, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_member(v, depth)?;
+    decode_set_member_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_set_member_document(v: &SetMember) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_set_member_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_set_member_document(data: &[u8]) -> ::std::result::Result<SetMember, Refusal> {
+    let (v, n) = decode_set_member_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_job_set(v: &JobSet, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_job_set(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_job_set_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(JobSet, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_job_set(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_job_set(v: &JobSet, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_job_set(v, depth)?;
+    decode_job_set_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_job_set_at(v: &JobSet, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_job_set(v, depth)?;
+    decode_job_set_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_job_set_document(v: &JobSet) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_job_set_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_job_set_document(data: &[u8]) -> ::std::result::Result<JobSet, Refusal> {
+    let (v, n) = decode_job_set_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_set_acceptance(v: &SetAcceptance, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_set_acceptance(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_set_acceptance_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(SetAcceptance, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_set_acceptance(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_set_acceptance(v: &SetAcceptance, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_acceptance(v, depth)?;
+    decode_set_acceptance_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_set_acceptance_at(v: &SetAcceptance, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_set_acceptance(v, depth)?;
+    decode_set_acceptance_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_set_acceptance_document(v: &SetAcceptance) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_set_acceptance_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_set_acceptance_document(data: &[u8]) -> ::std::result::Result<SetAcceptance, Refusal> {
+    let (v, n) = decode_set_acceptance_at(data, 0, DEPTH_LIMIT)?;
     let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
     if r.pos != data.len() {
@@ -6620,6 +10838,120 @@ pub fn decode_work_observation_document(data: &[u8]) -> ::std::result::Result<Wo
     Ok(v)
 }
 
+fn named_encode_tree_node(v: &TreeNode, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_tree_node(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_tree_node_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(TreeNode, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_tree_node(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_tree_node(v: &TreeNode, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_tree_node(v, depth)?;
+    decode_tree_node_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_tree_node_at(v: &TreeNode, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_tree_node(v, depth)?;
+    decode_tree_node_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_tree_node_document(v: &TreeNode) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_tree_node_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_tree_node_document(data: &[u8]) -> ::std::result::Result<TreeNode, Refusal> {
+    let (v, n) = decode_tree_node_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_work_tree(v: &WorkTree, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_work_tree(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_work_tree_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(WorkTree, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_work_tree(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_work_tree(v: &WorkTree, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_work_tree(v, depth)?;
+    decode_work_tree_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_work_tree_at(v: &WorkTree, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_work_tree(v, depth)?;
+    decode_work_tree_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_work_tree_document(v: &WorkTree) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_work_tree_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_work_tree_document(data: &[u8]) -> ::std::result::Result<WorkTree, Refusal> {
+    let (v, n) = decode_work_tree_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 fn named_encode_inventory_page(v: &InventoryPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
     match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
         let mut out = ::std::vec::Vec::new();
@@ -6669,6 +11001,63 @@ pub fn encode_inventory_page_document(v: &InventoryPage) -> ::std::result::Resul
 
 pub fn decode_inventory_page_document(data: &[u8]) -> ::std::result::Result<InventoryPage, Refusal> {
     let (v, n) = decode_inventory_page_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_inventory_observation(v: &InventoryObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_inventory_observation(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_inventory_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(InventoryObservation, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_inventory_observation(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_inventory_observation(v: &InventoryObservation, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_inventory_observation(v, depth)?;
+    decode_inventory_observation_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_inventory_observation_at(v: &InventoryObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_inventory_observation(v, depth)?;
+    decode_inventory_observation_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_inventory_observation_document(v: &InventoryObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_inventory_observation_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_inventory_observation_document(data: &[u8]) -> ::std::result::Result<InventoryObservation, Refusal> {
+    let (v, n) = decode_inventory_observation_at(data, 0, DEPTH_LIMIT)?;
     let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
     if r.pos != data.len() {
@@ -6734,6 +11123,177 @@ pub fn decode_operator_cancellation_document(data: &[u8]) -> ::std::result::Resu
     Ok(v)
 }
 
+fn named_encode_operator_intent(v: &OperatorIntent, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_operator_intent(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_operator_intent_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(OperatorIntent, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_operator_intent(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_operator_intent(v: &OperatorIntent, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_operator_intent(v, depth)?;
+    decode_operator_intent_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_operator_intent_at(v: &OperatorIntent, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_operator_intent(v, depth)?;
+    decode_operator_intent_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_operator_intent_document(v: &OperatorIntent) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_operator_intent_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_operator_intent_document(data: &[u8]) -> ::std::result::Result<OperatorIntent, Refusal> {
+    let (v, n) = decode_operator_intent_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_work_unit(v: &WorkUnit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_work_unit(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_work_unit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(WorkUnit, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_work_unit(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_work_unit(v: &WorkUnit, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_work_unit(v, depth)?;
+    decode_work_unit_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_work_unit_at(v: &WorkUnit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_work_unit(v, depth)?;
+    decode_work_unit_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_work_unit_document(v: &WorkUnit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_work_unit_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_work_unit_document(data: &[u8]) -> ::std::result::Result<WorkUnit, Refusal> {
+    let (v, n) = decode_work_unit_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_work_unit_page(v: &WorkUnitPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_work_unit_page(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_work_unit_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(WorkUnitPage, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_work_unit_page(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_work_unit_page(v: &WorkUnitPage, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_work_unit_page(v, depth)?;
+    decode_work_unit_page_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_work_unit_page_at(v: &WorkUnitPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_work_unit_page(v, depth)?;
+    decode_work_unit_page_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_work_unit_page_document(v: &WorkUnitPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_work_unit_page_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_work_unit_page_document(data: &[u8]) -> ::std::result::Result<WorkUnitPage, Refusal> {
+    let (v, n) = decode_work_unit_page_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 /// Items generated crates that include this one, and conformance drivers,
 /// reach. Nothing here is API; it may change in any release.
 pub mod internal {
@@ -6759,6 +11319,18 @@ pub mod internal {
 
     pub fn encode_submission_at(v: &super::Submission, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_submission_at(v, depth)
+    }
+
+    pub fn decode_submission_with_extensions_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SubmissionWithExtensions, usize), super::Refusal> {
+        super::decode_submission_with_extensions_at(data, depth, limit)
+    }
+
+    pub fn check_submission_with_extensions(v: &super::SubmissionWithExtensions, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_submission_with_extensions(v, depth, limit)
+    }
+
+    pub fn encode_submission_with_extensions_at(v: &super::SubmissionWithExtensions, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_submission_with_extensions_at(v, depth)
     }
 
     pub fn decode_receipt_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Receipt, usize), super::Refusal> {
@@ -6807,6 +11379,42 @@ pub mod internal {
 
     pub fn encode_cancellation_result_at(v: &super::CancellationResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_cancellation_result_at(v, depth)
+    }
+
+    pub fn decode_set_member_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetMember, usize), super::Refusal> {
+        super::decode_set_member_at(data, depth, limit)
+    }
+
+    pub fn check_set_member(v: &super::SetMember, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_set_member(v, depth, limit)
+    }
+
+    pub fn encode_set_member_at(v: &super::SetMember, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_set_member_at(v, depth)
+    }
+
+    pub fn decode_job_set_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::JobSet, usize), super::Refusal> {
+        super::decode_job_set_at(data, depth, limit)
+    }
+
+    pub fn check_job_set(v: &super::JobSet, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_job_set(v, depth, limit)
+    }
+
+    pub fn encode_job_set_at(v: &super::JobSet, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_job_set_at(v, depth)
+    }
+
+    pub fn decode_set_acceptance_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetAcceptance, usize), super::Refusal> {
+        super::decode_set_acceptance_at(data, depth, limit)
+    }
+
+    pub fn check_set_acceptance(v: &super::SetAcceptance, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_set_acceptance(v, depth, limit)
+    }
+
+    pub fn encode_set_acceptance_at(v: &super::SetAcceptance, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_set_acceptance_at(v, depth)
     }
 
     pub fn decode_work_progress_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkProgress, usize), super::Refusal> {
@@ -6905,6 +11513,30 @@ pub mod internal {
         super::encode_work_observation_at(v, depth)
     }
 
+    pub fn decode_tree_node_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::TreeNode, usize), super::Refusal> {
+        super::decode_tree_node_at(data, depth, limit)
+    }
+
+    pub fn check_tree_node(v: &super::TreeNode, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_tree_node(v, depth, limit)
+    }
+
+    pub fn encode_tree_node_at(v: &super::TreeNode, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_tree_node_at(v, depth)
+    }
+
+    pub fn decode_work_tree_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkTree, usize), super::Refusal> {
+        super::decode_work_tree_at(data, depth, limit)
+    }
+
+    pub fn check_work_tree(v: &super::WorkTree, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_work_tree(v, depth, limit)
+    }
+
+    pub fn encode_work_tree_at(v: &super::WorkTree, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_work_tree_at(v, depth)
+    }
+
     pub fn decode_inventory_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::InventoryPage, usize), super::Refusal> {
         super::decode_inventory_page_at(data, depth, limit)
     }
@@ -6917,6 +11549,18 @@ pub mod internal {
         super::encode_inventory_page_at(v, depth)
     }
 
+    pub fn decode_inventory_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::InventoryObservation, usize), super::Refusal> {
+        super::decode_inventory_observation_at(data, depth, limit)
+    }
+
+    pub fn check_inventory_observation(v: &super::InventoryObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_inventory_observation(v, depth, limit)
+    }
+
+    pub fn encode_inventory_observation_at(v: &super::InventoryObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_inventory_observation_at(v, depth)
+    }
+
     pub fn decode_operator_cancellation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OperatorCancellation, usize), super::Refusal> {
         super::decode_operator_cancellation_at(data, depth, limit)
     }
@@ -6927,5 +11571,41 @@ pub mod internal {
 
     pub fn encode_operator_cancellation_at(v: &super::OperatorCancellation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_operator_cancellation_at(v, depth)
+    }
+
+    pub fn decode_operator_intent_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OperatorIntent, usize), super::Refusal> {
+        super::decode_operator_intent_at(data, depth, limit)
+    }
+
+    pub fn check_operator_intent(v: &super::OperatorIntent, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_operator_intent(v, depth, limit)
+    }
+
+    pub fn encode_operator_intent_at(v: &super::OperatorIntent, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_operator_intent_at(v, depth)
+    }
+
+    pub fn decode_work_unit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkUnit, usize), super::Refusal> {
+        super::decode_work_unit_at(data, depth, limit)
+    }
+
+    pub fn check_work_unit(v: &super::WorkUnit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_work_unit(v, depth, limit)
+    }
+
+    pub fn encode_work_unit_at(v: &super::WorkUnit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_work_unit_at(v, depth)
+    }
+
+    pub fn decode_work_unit_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WorkUnitPage, usize), super::Refusal> {
+        super::decode_work_unit_page_at(data, depth, limit)
+    }
+
+    pub fn check_work_unit_page(v: &super::WorkUnitPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_work_unit_page(v, depth, limit)
+    }
+
+    pub fn encode_work_unit_page_at(v: &super::WorkUnitPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_work_unit_page_at(v, depth)
     }
 }

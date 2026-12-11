@@ -122,7 +122,8 @@ func (b *bound) operation(id api.RequestIdentity) (*journal, *job.Record, api.Ob
 	if err != nil || validateOperationRecord(j, record) != nil {
 		return nil, nil, api.ObservationOutcomeUnknown
 	}
-	return j, record, api.ObservationOutcomeObserved
+	// A group member's output stays staged until its group commits [JOB-Y5].
+	return j, p.view(record), api.ObservationOutcomeObserved
 }
 
 func (b *bound) ObserveWork(id api.RequestIdentity) (api.ObservationResult, error) {
@@ -155,18 +156,47 @@ func workStamp(record *job.Record) string {
 	return hex.EncodeToString(stamp[:])
 }
 
+// jobStamp selects JOB-N3's change: the job's state, lease owner and error.
+// Progress and descendants are left out.
+func jobStamp(record *job.Record) string {
+	data, _ := json.Marshal([]any{record.ID, record.State, record.Lease.Owner, record.Error})
+	stamp := sha256.Sum256(data)
+	return hex.EncodeToString(stamp[:])
+}
+
+// followed is what one follow binds into its cursor and the kinds it watches:
+// FollowWork's subtree stamp [JOB-N2, JOB-Y6] or FollowJob's state stamp
+// [JOB-N3].
+type followed func(b *bound, record *job.Record) (stamp string, kinds []string)
+
+func followWorkStamp(b *bound, record *job.Record) (string, []string) { return b.subtreeStamp(record) }
+
+func followJobStamp(_ *bound, record *job.Record) (string, []string) {
+	return jobStamp(record), []string{record.Kind}
+}
+
 func (b *bound) FollowWork(id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
-	return b.followWork(context.Background(), id, after, waitMS, func() access { return accessAllowed })
+	return b.followWork(context.Background(), id, after, waitMS, func() access { return accessAllowed }, followWorkStamp)
+}
+
+func (b *bound) FollowJob(id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return b.followWork(context.Background(), id, after, waitMS, func() access { return accessAllowed }, followJobStamp)
 }
 
 // followWork binds transport cancellation and its receiving authority recheck.
-func (b *bound) followWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64, permit func() access) (api.WorkObservation, error) {
+func (b *bound) followWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64, permit func() access, stampOf followed) (api.WorkObservation, error) {
+	// The store's change events are the source: native where the platform
+	// notifies on its record folder.
+	mechanism := api.WorkObservationMechanismPolled
+	if b.provider.store != nil && b.provider.store.Mechanism() == watch.Native {
+		mechanism = api.WorkObservationMechanismNative
+	}
 	refusal := func(outcome api.WorkObservationOutcome) (api.WorkObservation, error) {
 		next := ""
 		if outcome == api.WorkObservationOutcomeGap {
 			next = after
 		}
-		return api.WorkObservation{Outcome: outcome, Next: next, Mechanism: api.WorkObservationMechanismPolled}, nil
+		return api.WorkObservation{Outcome: outcome, Next: next, Mechanism: mechanism}, nil
 	}
 	if waitMS < 0 || waitMS > 30000 || len(after) > 256 || !utf8.ValidString(after) {
 		return refusal(api.WorkObservationOutcomeInvalid)
@@ -231,8 +261,9 @@ func (b *bound) followWork(ctx context.Context, id api.RequestIdentity, after st
 				}
 				return true, nil
 			}
-			next := codec.Encode(cursorcodec.Envelope{Epoch: epoch, Scope: boundWord, Payload: workStamp(record)})
-			answer = api.WorkObservation{Outcome: api.WorkObservationOutcomeChanged, Next: next, Mechanism: api.WorkObservationMechanismPolled}
+			stamp, kinds := stampOf(b, record)
+			next := codec.Encode(cursorcodec.Envelope{Epoch: epoch, Scope: boundWord, Payload: stamp})
+			answer = api.WorkObservation{Outcome: api.WorkObservationOutcomeChanged, Next: next, Mechanism: mechanism}
 			if next != after {
 				answer.Snapshot = operationSnapshot(accepted, record, b.provider.executor, b.provider.resultLost(accepted.Scope, id))
 				return true, nil
@@ -240,17 +271,31 @@ func (b *bound) followWork(ctx context.Context, id api.RequestIdentity, after st
 			if waitMS > 0 && subscription == nil {
 				// Watch is armed inside the gate's armed read. Its first notice
 				// forces another read, covering a change during attachment.
-				subscription = job.Watch(b.provider.store, record.Kind)
+				// A parent's subtree may hold other kinds; each is watched [JOB-Y6].
+				subscriptions := make(multiSubscription, 0, len(kinds))
+				for _, kind := range kinds {
+					subscriptions = append(subscriptions, job.Watch(b.provider.store, kind))
+				}
+				subscription = subscriptions
 				var watchCtx context.Context
 				watchCtx, cancel = context.WithCancel(ctx)
 				joined = make(chan struct{})
+				done := make(chan struct{}, len(subscriptions))
+				for _, one := range subscriptions {
+					go func() {
+						defer func() { done <- struct{}{} }()
+						for {
+							if _, err := one.Next(watchCtx); err != nil {
+								return
+							}
+							gate.Advance()
+						}
+					}()
+				}
 				go func() {
 					defer close(joined)
-					for {
-						if _, err := subscription.Next(watchCtx); err != nil {
-							return
-						}
-						gate.Advance()
+					for range subscriptions {
+						<-done
 					}
 				}()
 			}
@@ -304,7 +349,7 @@ func (p *Provider) recordResultLost(scope string, id api.RequestIdentity) error 
 	if err := regularFile(path); err != nil {
 		return err
 	}
-	return cas.ChangeLimit(path, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
+	err := cas.ChangeLimit(path, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
 		j, err := p.decodeJournal(cur)
 		if err != nil {
 			return nil, err
@@ -313,6 +358,35 @@ func (p *Provider) recordResultLost(scope string, id api.RequestIdentity) error 
 			return cur, nil
 		}
 		j.ResultLost = true
+		return json.Marshal(j)
+	})
+	if err == nil {
+		// Only the journal records the loss; the inventories list it (JOB-N4).
+		p.advanceInventory()
+	}
+	return err
+}
+
+// recordResultLinked durably marks a published operation's result as given
+// another name by LinkResult. Temporary collection removes only a result
+// marked this way, once no other name is left.
+func (p *Provider) recordResultLinked(scope string, id api.RequestIdentity) error {
+	if err := p.ensureFeature(StorageFeatureResultLinked); err != nil {
+		return err
+	}
+	path := p.requestPath(scope, id)
+	if err := regularFile(path); err != nil {
+		return err
+	}
+	return cas.ChangeLimit(path, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
+		j, err := p.decodeJournal(cur)
+		if err != nil {
+			return nil, err
+		}
+		if j.Phase != "published" || j.Scope != scope || j.Identity != id || j.ResultLinked {
+			return cur, nil
+		}
+		j.ResultLinked = true
 		return json.Marshal(j)
 	})
 }
@@ -332,7 +406,17 @@ func operationSnapshot(accepted *journal, record *job.Record, executor Executor,
 			snapshot.Waiting = word
 		}
 	}
-	if refused := standingFailure(record); refused != nil {
+	if word := viewedWaiting(record); waitingWord(word) {
+		// The provider holds it: a dependency, or its group's commit [JOB-Y3, JOB-Y5].
+		snapshot.Waiting = word
+	}
+	if record.Paused() && viewedWaiting(record) != "group:staged" {
+		// A live job somebody paused says so ahead of its kind's word [JOB-A21].
+		snapshot.Waiting = pausedWaiting
+	}
+	if failed := dependencyFailure(record); failed != nil {
+		snapshot.Failure = failed
+	} else if refused := standingFailure(record); refused != nil {
 		// A rule that refused the work ended it, not the executor [JOB-A18].
 		snapshot.Failure = refused
 	} else if reporter, ok := executor.(FailureReporter); ok {
@@ -446,4 +530,23 @@ func (p *Provider) loadOperationRecord(id string) (*job.Record, error) {
 		return nil, job.ErrNotFound
 	}
 	return job.Decode(data)
+}
+
+// multiSubscription closes several job watches together. Its own Next and
+// Changes are unused: each watch is read by its own goroutine.
+type multiSubscription []job.Subscription
+
+func (m multiSubscription) Records() []*job.Record        { return nil }
+func (m multiSubscription) Changes() <-chan []*job.Record { return nil }
+func (m multiSubscription) Next(ctx context.Context) (job.Notice, error) {
+	<-ctx.Done()
+	return job.Notice{}, ctx.Err()
+}
+
+func (m multiSubscription) Close() error {
+	var err error
+	for _, s := range m {
+		err = errors.Join(err, s.Close())
+	}
+	return err
 }

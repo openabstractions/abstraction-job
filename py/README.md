@@ -16,7 +16,7 @@ from abstraction.job.acceptance import RequestIdentity, Submission
 
 url, path = sys.argv[1], sys.argv[2]  # an https URL, and where to save it
 # copy_result runs the whole copy under this deadline; a large file needs a long one.
-jobs = Machine(deadline=time.monotonic() + 3600).resolve_jobs()
+jobs = Machine(deadline=time.monotonic() + 3600).resolve_job_acceptance()
 window = jobs.get_history_window()
 key = "fetch-" + hashlib.sha256(url.encode()).hexdigest()  # under the 1 KiB key limit
 identity = RequestIdentity(key=key, history_epoch=window.history_epoch)
@@ -45,7 +45,7 @@ print("\nsaved", path)
 ```
 
 This package installs generated acceptance, operation and inventory vocabulary.
-Application code uses `abstraction.facade.client.Machine.resolve_jobs()` for the
+Application code uses `abstraction.facade.client.Machine.resolve_job_acceptance()` for the
 validated facade binding, `resolve_job_operations()` when discovery must require
 result/observation support, and `resolve_job_inventory()` for read-only listing.
 All use shared native IPC. No Python provider or file-backed client is supplied.
@@ -53,7 +53,7 @@ All use shared native IPC. No Python provider or file-backed client is supplied.
 Keep the explicit key, history epoch, logical owner, endpoint, complete required
 guarantees and full request before submitting. get_history_window pins an owner;
 submit/reconcile verify receipts against it. A lost reply is unresolved and must
-be reconciled at the retained binding. Jobs.restore_installed restores caller-retained context using independent
+be reconciled at the retained binding. restore_jobs restores caller-retained context using independent
 installed-runtime trust. For an explicitly configured host, Jobs.restore accepts
 an independent server expectation. Retain that expectation on recovery. Acceptance and inventory are distinct contracts;
 resolving inventory does not grant acceptance methods.
@@ -76,7 +76,7 @@ For continuity across reinstall, run the application on an interpreter at a
 stable absolute path. Before `submit`, persist the identity, the complete
 submission, the endpoint, the required guarantees and the logical owner outside
 the installation directory. After reinstall,
-`Jobs.restore_installed(endpoint, owner, required_guarantees=...)` restores the
+`restore_jobs(machine, endpoint, owner, required_guarantees=...)` restores the
 binding with installed-runtime trust; reconcile the saved identity there. The
 runtime has no transfer of work between program scopes.
 

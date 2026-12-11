@@ -468,6 +468,28 @@ func TestReleasingDelegatedJobKeepsItRunning(t *testing.T) {
 	}
 }
 
+// ChangeIntent records only over the intent its caller read: a cancel set
+// since then stays, and nothing is written (abstraction-job JOB-A21).
+func TestChangeIntentKeepsAnIntentRecordedSinceTheRead(t *testing.T) {
+	s, _ := newTestStore(t)
+	id, _ := s.Submit(sampleRecord())
+	if _, err := s.ChangeIntent(id, WantRun, WantPause, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.Load(id); r.Wants() != WantPause || r.Intent.By != "operator" {
+		t.Fatalf("pause from run: %+v", r.Intent)
+	}
+	if _, err := s.SetIntent(id, WantCancel, "app"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeIntent(id, WantPause, WantRun, "operator"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("resume over a cancel: %v, want ErrConflict", err)
+	}
+	if r, _ := s.Load(id); r.Wants() != WantCancel || r.Intent.By != "app" {
+		t.Fatalf("the cancel became %+v", r.Intent)
+	}
+}
+
 // A claim writes the record as it is under the lock, not as the claimant read
 // it. The old compare-then-rename compared the epoch and wrote the caller's
 // copy, which erased an intent set in between while reporting success.
