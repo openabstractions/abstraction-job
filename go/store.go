@@ -100,6 +100,10 @@ func NewFileStore(root string) (*FileStore, error) {
 	return &FileStore{root: root, key: rootKey(root), now: time.Now}, nil
 }
 
+// UseClock makes the store read the time for leases, intents and record
+// stamps from now. Call it before the store is shared.
+func (s *FileStore) UseClock(now func() time.Time) { s.now = now }
+
 func (s *FileStore) Root() string { return s.root }
 
 // recordPath is the file holding job id's record. An id names one file
