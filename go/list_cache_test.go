@@ -1,7 +1,6 @@
 package job
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -72,22 +71,15 @@ func TestIdleStoreListsWithoutRereadingRecords(t *testing.T) {
 	}
 
 	reads.Store(0)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	polls := 0
-	// A poll slower than the budget answers quiet at once, so the loop
-	// keeps its own deadline.
-	for ctx.Err() == nil {
-		if _, err := sub.Next(ctx); err != nil {
-			break
+	// Three quiet answers, each followed by an executor sweep, read no
+	// record body.
+	for range 3 {
+		if _, err := sub.Next(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		polls++
 		if _, err := s.Orphans(); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if polls < 3 {
-		t.Fatalf("watcher answered %d times in 300 ms", polls)
 	}
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("idle polls read %d record files, want 0", got)

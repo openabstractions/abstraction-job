@@ -808,10 +808,10 @@ inline const std::vector<std::string> kAcceptanceErrorCodes = {"forbidden"};
 inline const std::vector<std::string> kResourceActions = {"abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.job/inventory.read"};
 
 // Stable SDK key in an owner-issued history epoch. Scope is authenticated
-// caller plus this service contract, never a caller-provided principal. Persist
-// before send for restart recovery. Attempt is a nonnegative explicit retry
-// number for the same key and epoch; zero is the original request. Attempt N+1
-// is eligible only after attempt N failed terminally or was sealed (JOB-A7).
+// caller plus this service, never a caller-provided subject. Persist before
+// send for restart recovery. Attempt is a nonnegative explicit retry number for
+// the same key and epoch; zero is the original request. Attempt N+1 is eligible
+// only after attempt N failed terminally or was sealed (JOB-A7).
 struct RequestIdentity {
     std::string key;
     std::string history_epoch;
@@ -821,9 +821,9 @@ struct RequestIdentity {
 // Opaque kind-specific specification bytes, not a second tagged job Record.
 // Equality includes kind, exact spec bytes and the set of required guarantees.
 // Credentials are supplied at the authorized service boundary. Label is the
-// caller's display text for the operation, 1 to 256 UTF-8 bytes after trimming
-// on one line; an empty label is absent, and an invalid one makes Submit
-// invalid. It is outside equality and fixed at acceptance (JOB-A12).
+// caller's display text for the job, 1 to 256 UTF-8 bytes after trimming on one
+// line; an empty label is absent, and an invalid one makes Submit invalid. It
+// is outside equality and fixed at acceptance (JOB-A12).
 struct Submission {
     RequestIdentity identity;
     std::string kind;
@@ -854,10 +854,10 @@ struct Receipt {
 
 // Accepted requires a receipt; other outcomes forbid one. Definite
 // nonacceptance requires authoritative sealed evidence preventing any delayed
-// acceptance of this identity. Absence, timeout, expired history and access
-// denial are insufficient. Unavailable means a required policy decision could
-// not be obtained: no admission effect and no seal were recorded, and the same
-// identity may be presented again (JOB-A9).
+// acceptance of this identity. Absence, a passed deadline, expired history and
+// access denial are insufficient. Unavailable means a required policy decision
+// could not be obtained: no admission effect and no seal were recorded, and the
+// same identity may be presented again (JOB-A9).
 struct AcceptanceResult {
     AcceptanceOutcome outcome{};
     std::optional<Receipt> receipt;
@@ -878,19 +878,19 @@ struct HistoryWindow {
 };
 
 // Requested acknowledges cancellation intent, not stopped effects. Completion
-// may win the race; observe the existing operation for its terminal result.
+// may win the race; observe the existing job for its terminal result.
 // Unavailable records no intent because a required policy decision could not be
 // obtained; the request may be repeated.
 struct CancellationResult {
     CancellationOutcome outcome{};
 };
 
-// One submission of a set. Parent names the one operation this member is a
-// child of; each entry of after names an operation this member waits for. A
-// reference is an accepted operation id of the same caller scope, or member:N
-// for the set's Nth member, counted from one. On is complete, the default, or
-// terminal: with complete a failed or cancelled dependency fails this member
-// with cause dependency (JOB-Y3).
+// One submission of a set. Parent names the one job this member is a child of;
+// each entry of after names a job this member waits for. A reference is an
+// accepted operation id of the same caller scope, or member:N for the set's Nth
+// member, counted from one. On is complete, the default, or terminal: with
+// complete a failed or cancelled dependency fails this member with cause
+// dependency (JOB-Y3).
 struct SetMember {
     Submission submission;
     std::string parent;
@@ -931,8 +931,8 @@ struct WorkProgress {
 
 // Last-attempt failure. Unknown classification remains unknown; do not infer it
 // from message text. Retryable failure can coexist with pending work. Permanent
-// classification means the provider will not try this operation again and its
-// state is failed. Cause is the provider's typed reason when known; empty means
+// classification means the provider will not try this job again and its state
+// is failed. Cause is the provider's typed reason when known; empty means
 // unreported, and an unrecognized cause is treated as other.
 struct WorkFailure {
     FailureClass classification{};
@@ -1042,11 +1042,11 @@ struct WorkTree {
 
 // Caller-scoped accepted-operation observations without paths. Only page
 // carries snapshots. A noncomplete page always has a next cursor, even when no
-// own operations were scanned. Complete pages have empty next. Refusals carry
-// no snapshots, empty next and complete=false. Directory traversal is a weak
-// live view: concurrent insertions/removals can be omitted or repeated, not a
-// stable transaction snapshot. An unchanged tree is fully traversable. Large
-// failure diagnostics may be replaced by a bounded generic message.
+// own jobs were scanned. Complete pages have empty next. Refusals carry no
+// snapshots, empty next and complete=false. Directory traversal is a weak live
+// view: concurrent insertions/removals can be omitted or repeated, not a stable
+// transaction snapshot. An unchanged tree is fully traversable. Large failure
+// diagnostics may be replaced by a bounded generic message.
 struct InventoryPage {
     InventoryOutcome outcome{};
     std::vector<OperationSnapshot> snapshots;
@@ -1064,38 +1064,38 @@ struct InventoryObservation {
     std::string next;
 };
 
-// Requested acknowledges cancellation intent recorded on the named operation,
+// Requested acknowledges cancellation intent recorded on the named job,
 // whichever scope accepted it; it is not stopped effects. Already_terminal
-// names an operation that ended. Unknown names no operation of this provider.
-// Invalid is a malformed operation id. Forbidden is an evaluated refusal of the
-// caller's rule. Unavailable records no intent because the decision or the
-// store could not be reached (JOB-A13).
+// names a job that ended. Unknown names no job of this provider. Invalid is a
+// malformed operation id. Forbidden is an evaluated refusal of the caller's
+// rule. Unavailable records no intent because the decision or the store could
+// not be reached (JOB-A13).
 struct OperatorCancellation {
     OperatorCancellationOutcome outcome{};
 };
 
-// Requested acknowledges intent recorded on every operation in reach whose kind
+// Requested acknowledges intent recorded on every job in reach whose kind
 // honours it, or intent already as asked; it is not stopped or moved effects.
-// Already_terminal: every operation in reach ended. Cancel_requested: an
-// operation in reach carries cancel intent, which is kept, and nothing was
-// recorded. Unsupported: no operation in reach has a kind that honours the
-// intent, and nothing was recorded. Unknown names no operation of this
-// provider. Invalid is a malformed operation id. Forbidden is an evaluated
-// refusal of the caller's rule. Unavailable records nothing because the
-// decision or the store could not be reached (JOB-A21).
+// Already_terminal: every job in reach ended. Cancel_requested: an operation in
+// reach carries cancel intent, which is kept, and nothing was recorded.
+// Unsupported: no job in reach has a kind that honours the intent, and nothing
+// was recorded. Unknown names no operation of this provider. Invalid is a
+// malformed operation id. Forbidden is an evaluated refusal of the caller's
+// rule. Unavailable records nothing because the decision or the store could not
+// be reached (JOB-A21).
 struct OperatorIntent {
     OperatorIntentOutcome outcome{};
 };
 
-// One unit of accepted work (JOB-Y10): an operation with no parent and no group
-// with its descendants, or the parentless members of one group with theirs.
-// Head is the root's operation id, or the group member with the lowest
-// operation id; CancelOperation on the head cancels the whole unit. Group is
-// true for a unit formed by a group. State, cancellation_requested, label,
-// waiting and failure are the root's; a group unit reads its state from the
-// group record, and its label from the set. Progress rolls up the unit's first
-// operations nodes, depth first, at most 256; complete is false when the unit
-// holds more. A unit names no subject, program, scope or provider path.
+// One unit of accepted work (JOB-Y10): a job with no parent and no group with
+// its descendants, or the parentless members of one group with theirs. Head is
+// the root's operation id, or the group member with the lowest operation id;
+// CancelOperation on the head cancels the whole unit. Group is true for a unit
+// formed by a group. State, cancellation_requested, label, waiting and failure
+// are the root's; a group unit reads its state from the group record, and its
+// label from the set. Progress rolls up the unit's first operations nodes,
+// depth first, at most 256; complete is false when the unit holds more. A unit
+// names no subject, program, scope or provider path.
 struct WorkUnit {
     std::string head;
     bool group = false;
@@ -1129,9 +1129,10 @@ struct WorkUnitPage {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 struct EndpointRefusalDetail {
     std::string source;
     EndpointRefusalDecision decision{};

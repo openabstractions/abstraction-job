@@ -173,15 +173,16 @@ func TestCollectTmpLinkResultAliasHoldsUntilRemoved(t *testing.T) {
 	}
 }
 
-// A complete result no caller ever linked stays at any age: its caller may
-// fetch it later, and a finished member of an open group cannot be linked
-// before the group commits.
+// A complete result no caller ever linked stays at any age, with its
+// journal and record: the model catalogue and the download archive queue
+// name it by path, and its caller may read it later by identity.
 func TestCollectTmpKeepsNeverLinkedResult(t *testing.T) {
 	f := unlinkedCollectionFixture(t, job.StateComplete)
 	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
 		t.Fatal(removed, err)
 	}
 	requireKept(t, f.result)
+	requireKept(t, filepath.Join(f.p.root, "jobs", f.receipt.OperationID+".json"))
 	if f.p.resultLost(f.local.Scope, f.id) {
 		t.Fatal("a never-linked result was recorded lost")
 	}
@@ -253,19 +254,19 @@ func TestCollectTmpMarksResultLinkedBeforeTheMark(t *testing.T) {
 	}
 }
 
-// A never-linked result whose names cannot be counted stays unmarked, and
-// the pass reports no problem for it.
-func TestCollectTmpUnreadableUnmarkedResultIsNoProblem(t *testing.T) {
+// A never-linked result whose names cannot be counted stays unmarked and
+// kept at any age; the pass reports the count it could not read.
+func TestCollectTmpUnreadableUnmarkedResultIsKept(t *testing.T) {
 	f := unlinkedCollectionFixture(t, job.StateComplete)
 	prior := tmpLinkCount
 	tmpLinkCount = func(fileid.FileID) int { return 0 }
 	defer func() { tmpLinkCount = prior }()
-	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
-		t.Fatal(removed, err)
+	if removed, _ := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); len(removed) != 0 {
+		t.Fatal(removed)
 	}
 	requireKept(t, f.result)
-	if j, _, err := f.p.readJournal(f.local.Scope, f.id); err != nil || j == nil || j.ResultLinked {
-		t.Fatalf("an unread count marked the result: %+v %v", j, err)
+	if j, _, err := f.p.readJournal(f.local.Scope, f.id); err != nil || j == nil || j.ResultLinked || j.ResultLost {
+		t.Fatalf("an unread count changed the journal: %+v %v", j, err)
 	}
 }
 
@@ -279,10 +280,11 @@ func TestCollectTmpRefusedLinkLeavesResult(t *testing.T) {
 	if linked := f.link(t, f.local, taken); linked.Outcome != api.LinkOutcomeExists {
 		t.Fatal(linked)
 	}
-	if removed, err := f.p.CollectTmp(context.Background(), collectionTime.Add(1000*24*time.Hour), time.Hour); err != nil || len(removed) != 0 {
-		t.Fatal(removed, err)
+	if removed := collectFixture(t, f, 1000*24*time.Hour, time.Hour); len(removed) != 0 {
+		t.Fatal(removed)
 	}
 	requireKept(t, f.result)
+	requireKept(t, taken)
 }
 
 func TestCollectTmpUnfinishedPartialSurvivesAnyLeaseAge(t *testing.T) {

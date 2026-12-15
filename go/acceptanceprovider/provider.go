@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,6 +122,8 @@ type Provider struct {
 	// journalLost holds unfinished operations no readable journal names after
 	// the start set one aside. They are neither offered nor claimed.
 	journalLost map[string]bool
+	// aside indexes the unreadable folder's journals by request path.
+	aside setAsideIndex
 	// features caches storage features already recorded in the owner header.
 	features sync.Map
 	// Tests inject failures at durable admission boundaries.
@@ -134,6 +137,15 @@ type Provider struct {
 	linkAuthority LinkAuthority
 	// resultLinked hears each name LinkResult made; nil hears nothing.
 	resultLinked func(ResultLinked)
+	// ended is told when the executor ends an operation.
+	ended atomic.Pointer[func()]
+	// held is asked whether another owner holds a result; nil holds none.
+	held atomic.Pointer[func(string) bool]
+	// relationMu is held for reading by admission that names existing work,
+	// and for writing while a collection pass retires work. relations
+	// counts the operations indexed with a parent or dependencies.
+	relationMu sync.RWMutex
+	relations  atomic.Uint64
 	// standing decides accepted work again while it runs [JOB-A18].
 	standing standingState
 	// treeActive is set while unfinished work may name a relation
@@ -306,12 +318,18 @@ func (p *Provider) indexJournal(path string, j *journal) error {
 		}
 		p.children[j.Parent] = append(p.children[j.Parent], id)
 	}
+	if _, known := p.subjects[id]; !known && (j.Parent != "" || len(j.After) > 0) {
+		p.relations.Add(1)
+	}
 	if _, known := p.subjects[id]; !known && j.Group != "" {
 		if p.groups == nil {
 			p.groups = map[string][]string{}
 		}
 		p.groups[j.Group] = append(p.groups[j.Group], id)
 	}
+	// A readable journal names the operation again, so its work is no
+	// longer held.
+	delete(p.journalLost, id)
 	p.subjects[id] = journalSubject{scope: j.Scope, subject: subject, origin: j.SubjectOrigin, workOrigin: j.Origin, evidence: j.SubjectEvidence, journalPath: path, offer: j.OfferDownload, kind: kind, parent: j.Parent, group: j.Group}
 	if subject != nil {
 		p.standing.wakeClock()
@@ -673,7 +691,8 @@ func (p *Provider) Execute(ctx context.Context) error {
 // Open is a service configuration API. root is private, local, service-owned
 // storage on a filesystem supported by CAS. Never expose it through a client API.
 // Recovery completes prepared insertions before the provider becomes available.
-// Journal/epoch records are retained indefinitely; no expiry or rotation occurs.
+// A collection pass retires the journal and record of finished work once its
+// result retention has passed and none of its files remains.
 // A journal the start cannot use is set aside and the provider starts with the
 // rest; options may name a hook that hears each one.
 func Open(root, logicalOwner string, options ...Options) (*Provider, error) {
@@ -755,6 +774,9 @@ func open(root, logicalOwner string, executor Executor, managed bool, options Op
 		if j == nil {
 			skipped = true
 		}
+	}
+	if p.repairSetAside() {
+		skipped = true
 	}
 	// A journal moved aside on an earlier start leaves its work unjournaled
 	// on every later start, so the hold is decided again each time.
@@ -1008,15 +1030,126 @@ func (p *Provider) decodeJournal(b []byte) (*journal, error) {
 	if err := validateSpec(*j.Arguments); err != nil {
 		return nil, err
 	}
-	if p.executor != nil {
-		expected, requires, err := p.prepareJournal(&j)
-		if err != nil || !bytes.Equal(expected, j.WorkSpec) || !slices.Equal(requires, j.WorkRequires) {
-			return nil, fmt.Errorf("%w: incompatible execution specification", errJournalProfile)
+	if p.executor == nil {
+		if len(j.WorkSpec) != 0 || len(j.WorkRequires) != 0 {
+			return nil, fmt.Errorf("%w: unexpected execution specification", errJournalProfile)
 		}
-	} else if len(j.WorkSpec) != 0 || len(j.WorkRequires) != 0 {
-		return nil, fmt.Errorf("%w: unexpected execution specification", errJournalProfile)
+		return &j, nil
+	}
+	var recordErr error
+	if j.Origin == "" {
+		// Finished work never runs again, so a later release's preparation
+		// has nothing to agree with. Migrated work still needs an executor
+		// that prepares its origin, and compares under the additive rule.
+		finished, err := p.operationFinished(&j)
+		if finished {
+			return &j, nil
+		}
+		recordErr = err
+	}
+	expected, requires, err := p.prepareJournal(&j)
+	if err != nil || !slices.Equal(requires, j.WorkRequires) || !additiveSpec(j.WorkSpec, expected) {
+		if recordErr != nil {
+			// The work may be finished; the record that says so could not
+			// be read. This is no verdict on the journal.
+			// The record's own error stays text, so a fault in the record
+			// is never read as a fault in this journal.
+			return nil, fmt.Errorf("%w: %v", errOperationUnreadable, recordErr)
+		}
+		return nil, fmt.Errorf("%w: incompatible execution specification", errJournalProfile)
 	}
 	return &j, nil
+}
+
+// errOperationUnreadable reports a journal decodeJournal could not judge
+// because its operation record could not be read. The journal stays where it
+// is, and a later read decides it.
+var errOperationUnreadable = errors.New("acceptance: operation record unreadable")
+
+// operationFinished reports whether the journal's operation has a record that
+// matches the journal and is terminal, in any journal phase. An absent record,
+// or one that names other work, is unfinished. A record that cannot be read
+// answers its error. A provider with no store yet, as migration builds, finds
+// nothing finished.
+func (p *Provider) operationFinished(j *journal) (bool, error) {
+	if p.store == nil || j.Receipt == nil {
+		return false, nil
+	}
+	r, err := p.loadOperationRecord(j.Receipt.OperationID)
+	if errors.Is(err, job.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return r.State.Terminal() && validateOperationRecord(j, r) == nil, nil
+}
+
+// additiveSpec reports whether a work spec an earlier release prepared is the
+// spec this release prepares under the additive rule: the spec is payload the
+// module above extends, so the current one may hold members the stored one
+// lacks, and every stored member keeps its value. Values compare decoded;
+// a spec that is not JSON compares byte for byte.
+func additiveSpec(stored, current []byte) bool {
+	if bytes.Equal(stored, current) {
+		return true
+	}
+	decode := func(b []byte) (any, bool) {
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber()
+		var v any
+		if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF {
+			return nil, false
+		}
+		return v, true
+	}
+	s, ok := decode(stored)
+	if !ok {
+		return false
+	}
+	c, ok := decode(current)
+	return ok && additiveValue(s, c)
+}
+
+func additiveValue(stored, current any) bool {
+	switch s := stored.(type) {
+	case map[string]any:
+		c, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		for name, value := range s {
+			now, present := c[name]
+			if !present || !additiveValue(value, now) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		c, ok := current.([]any)
+		if !ok || len(c) != len(s) {
+			return false
+		}
+		for i := range s {
+			if !additiveValue(s[i], c[i]) {
+				return false
+			}
+		}
+		return true
+	case json.Number:
+		c, ok := current.(json.Number)
+		if !ok {
+			return false
+		}
+		if s == c {
+			return true
+		}
+		a, okA := new(big.Rat).SetString(string(s))
+		b, okB := new(big.Rat).SetString(string(c))
+		return okA && okB && a.Cmp(b) == 0
+	default:
+		return stored == current
+	}
 }
 
 func validateSpec(s api.Submission) error {
@@ -1200,6 +1333,9 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 	snapshot, err := b.ownershipSnapshot(id)
 	if errors.Is(err, errOwnershipConflict) {
 		return outcome(api.AcceptanceOutcomeKeyConflict, "conflicting retained ownership occurrences"), nil
+	}
+	if errors.Is(err, errJournalSetAside) {
+		return outcome(api.AcceptanceOutcomeUnknown, "request journal is set aside for repair"), nil
 	}
 	if err != nil {
 		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
@@ -1468,8 +1604,12 @@ func (p *Provider) materialize(path string) error {
 	defer p.advanceInventory()
 	return cas.ChangeLimit(path, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
 		j, err := p.decodeJournal(cur)
-		if err != nil {
+		if errors.Is(err, errJournalProfile) || errors.Is(err, errOperationUnreadable) {
+			// Neither is a fault in this journal.
 			return nil, err
+		}
+		if err != nil {
+			return nil, recordFault{err}
 		}
 		if j.Phase == "sealed" {
 			return cur, nil
@@ -1478,10 +1618,10 @@ func (p *Provider) materialize(path string) error {
 		if errors.Is(err, job.ErrNotFound) && j.Phase == "prepared" {
 			record := job.Record{ID: j.Receipt.OperationID, Kind: j.Arguments.Kind, Spec: j.workSpec(), Requires: slices.Clone(j.WorkRequires)}
 			if err = applyRelations(&record, j); err != nil {
-				return nil, err
+				return nil, recordFault{err}
 			}
 			if err = applySubmitted(&record, j); err != nil {
-				return nil, err
+				return nil, recordFault{err}
 			}
 			_, err = p.store.Submit(record)
 			if err != nil {
@@ -1492,11 +1632,16 @@ func (p *Provider) materialize(path string) error {
 			}
 			r, err = p.loadOperationRecord(j.Receipt.OperationID)
 		}
+		if errors.Is(err, job.ErrNotFound) {
+			// A published journal whose operation record is gone
+			// contradicts it.
+			return nil, recordFault{err}
+		}
 		if err != nil {
 			return nil, err
 		}
 		if err := validateOperationRecord(j, r); err != nil {
-			return nil, err
+			return nil, recordFault{err}
 		}
 		if j.Phase == "published" {
 			return cur, nil

@@ -271,6 +271,10 @@ func (b *bound) ownershipSnapshot(id api.RequestIdentity) (*ownershipSnapshot, e
 			if known[path] {
 				return nil, errors.New("acceptance: retained journal unavailable")
 			}
+			// A journal the start set aside still owns its key.
+			if err := p.journalSetAside(path); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		j, err := p.decodeJournal(raw)

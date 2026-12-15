@@ -7,7 +7,7 @@
 
 <main>
 <nav class="site" aria-label="Primary navigation"><a class="name" href="index.html">OpenAbstractions</a>
-<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
 
 
 <h1>Schema</h1>
@@ -45,7 +45,7 @@
 <li>Argument 1: <code>SubmissionWithExtensions</code> <code>request</code> (required, including zero/false/empty)</li>
 </ul>
 <h2 id="service-OperationControl">Service <code>OperationControl</code> <span class="tag">[DEF-S1]</span></h2>
-<p>Observation and result access use the same authenticated caller scope and request identity as RecoverableAcceptance despite their separate service wire identity. Existing acceptance methods and wire contract remain unchanged.</p>
+<p>Observation and result access use the same authenticated caller scope and request identity as RecoverableAcceptance despite their separate service name. Existing acceptance methods and service remain unchanged.</p>
 <p>Wire identity: <code>abstraction.job/operations@1</code></p>
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
@@ -71,16 +71,16 @@
 <li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>string</code> <code>destination</code> (required, including zero/false/empty)</li>
 </ul>
-<p>List the direct children of the caller&#39;s own operation, at most 64 per page, ordered by operation id. Empty cursor starts; next is empty on the last page. Children of another scope are never listed (JOB-Y6). An earlier operations@1 provider answers unknown_method.</p>
+<p>List the direct children of the caller&#39;s own job, at most 64 per page, ordered by operation id. Empty cursor starts; next is empty on the last page. Children of another scope are never listed (JOB-Y6). An earlier operations@1 provider answers unknown_method.</p>
 <h3><code>Children</code></h3><p><code>request-response</code> <code>InventoryPage</code> · readonly</p><ul>
 <li>Argument 1: <code>RequestIdentity</code> <code>parent</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>string</code> <code>cursor</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
-<p>Observe the caller&#39;s own operation with its descendants and their rolled-up progress (JOB-Y7). An earlier operations@1 provider answers unknown_method.</p>
+<p>Observe the caller&#39;s own job with its descendants and their rolled-up progress (JOB-Y7). An earlier operations@1 provider answers unknown_method.</p>
 <h3><code>Tree</code></h3><p><code>request-response</code> <code>WorkTree</code> · readonly</p><ul>
 <li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
 </ul>
-<p>FollowWork&#39;s form for the job&#39;s own state (JOB-N3): wait at most 30000ms for a change of the operation&#39;s state, lease owner or error. Progress alone and changes of descendants are no change. Recheck receiving authority after every read and wake. Provider restart gives gap; a foreign scope or identity cursor is forbidden. Cancellation ends only this read. An earlier operations@1 provider&#39;s unknown_method reads unsupported.</p>
+<p>FollowWork&#39;s form for the job&#39;s own state (JOB-N3): wait at most 30000ms for a change of the job&#39;s state, lease owner or error. Progress alone and changes of descendants are no change. Recheck receiving authority after every read and wake. Provider restart gives gap; a foreign scope or identity cursor is forbidden. Cancellation ends only this read. An earlier operations@1 provider&#39;s unknown_method reads unsupported.</p>
 <h3><code>FollowJob</code></h3><p><code>request-response</code> <code>WorkObservation</code> · readonly</p><ul>
 <li>Argument 1: <code>RequestIdentity</code> <code>identity</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>string</code> <code>after</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
@@ -108,25 +108,25 @@
 <p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
 <p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
-<p>List accepted operations of every caller scope of this provider, under the same bounds, cursor, session, replay and gap rules as JobInventory.ListWork. A cursor is bound to the caller and to this account-wide listing. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 (JOB-A13); forbidden and unavailable pages carry no snapshots. Snapshots expose no provider paths and no caller scope.</p>
+<p>List accepted jobs of every caller scope of this provider, under the same bounds, cursor, session, replay and gap rules as JobInventory.ListWork. A cursor is bound to the caller and to this account-wide listing. Each call is gated by abstraction.job/inventory.read on resource abstraction.job/acceptance@1 (JOB-A13); forbidden and unavailable pages carry no snapshots. Snapshots expose no provider paths and no caller scope.</p>
 <h3><code>ListAccountWork</code></h3><p><code>request-response</code> <code>InventoryPage</code> · readonly <span class="tag">[DEF-S3]</span></p><ul>
 <li>Argument 1: <code>string</code> <code>cursor</code> (required, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>limit</code> (required, including zero/false/empty)</li>
 </ul>
-<p>Record cancellation intent on the operation with this receipt operation id, whichever scope accepted it. The id is 1..128 bytes of lowercase ASCII letters, digits and &#39;-&#39;. Each call is decided by the rule abstraction.job/acceptance.cancel on abstraction.job/acceptance@1 (JOB-A13). The intent records the caller&#39;s scope. Observe the operation through its submitter or ListAccountWork for its terminal state.</p>
+<p>Record cancellation intent on the job with this receipt operation id, whichever scope accepted it. The id is 1..128 bytes of lowercase ASCII letters, digits and &#39;-&#39;. Each call is gated by abstraction.job/acceptance.cancel on resource abstraction.job/acceptance@1 (JOB-A13). The intent records the caller&#39;s scope. Observe the job through its submitter or ListAccountWork for its terminal state.</p>
 <h3><code>CancelOperation</code></h3><p><code>request-response</code> <code>OperatorCancellation</code> · idempotent</p><ul>
 <li>Argument 1: <code>string</code> <code>operation_id</code> (required, including zero/false/empty)</li>
 </ul>
-<p>List the units of accepted work of every caller scope of this provider, one entry per unit at its head, under ListAccountWork&#39;s limit, session, replay and gap rules; limit is 1..64 units. A cursor is bound to the caller and to this listing: it never continues ListWork or ListAccountWork, and theirs never continue it. Each call reads at most 256 records, counting every node of every unit it reports; a page ends at a unit boundary, and its first unit is always reported. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read (JOB-Y10). An earlier operator@1 provider answers unknown_method.</p>
+<p>List the units of accepted work of every caller scope of this provider, one entry per unit at its head, under ListAccountWork&#39;s limit, session, replay and gap rules; limit is 1..64 units. A cursor is bound to the caller and to this listing: it never continues ListWork or ListAccountWork, and theirs never continue it. Each call reads at most 256 records, counting every node of every unit it reports; a page ends at a unit boundary, and its first unit is always reported. Each call is gated by abstraction.job/inventory.read on resource abstraction.job/acceptance@1 before any record is read (JOB-Y10). An earlier operator@1 provider answers unknown_method.</p>
 <h3><code>ListAccountUnits</code></h3><p><code>request-response</code> <code>WorkUnitPage</code> · readonly</p><ul>
 <li>Argument 1: <code>string</code> <code>cursor</code> (required; length ..128 UTF-8 bytes; refusal <code>bad_value</code>, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>limit</code> (required, including zero/false/empty)</li>
 </ul>
-<p>Observe the unit holding this operation id, under CancelOperation&#39;s id rules: its nodes depth first, at most 256, with the unit&#39;s rolled-up progress. In a group unit the members are depth 0, in operation id order, each followed by its descendants. A malformed id is invalid; an id the provider does not hold is unknown. Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read, so a refused caller learns nothing about the id (JOB-Y10). An earlier operator@1 provider answers unknown_method.</p>
+<p>Observe the unit holding this operation id, under CancelOperation&#39;s id rules: its nodes depth first, at most 256, with the unit&#39;s rolled-up progress. In a group unit the members are depth 0, in operation id order, each followed by its descendants. A malformed id is invalid; an id the provider does not hold is unknown. Each call is gated by abstraction.job/inventory.read on resource abstraction.job/acceptance@1 before any record is read, so a refused caller learns nothing about the id (JOB-Y10). An earlier operator@1 provider answers unknown_method.</p>
 <h3><code>ReadAccountUnit</code></h3><p><code>request-response</code> <code>WorkTree</code> · readonly</p><ul>
 <li>Argument 1: <code>string</code> <code>operation_id</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
-<p>Record pause intent on the operation with this id and on what CancelOperation reaches from it inside its unit: its unfinished descendants, and for a group member the group&#39;s unfinished members (JOB-Y9). Intent lands only on operations whose kind honours pause; cancel intent is kept. The id follows CancelOperation&#39;s rules. Each call is decided by the rule abstraction.job/acceptance.cancel on abstraction.job/acceptance@1 before any record is read, and the intent records the caller&#39;s scope (JOB-A21). An earlier operator@1 provider answers unknown_method.</p>
+<p>Record pause intent on the job with this id and on what CancelOperation reaches from it inside its unit: its unfinished descendants, and for a group member the group&#39;s unfinished members (JOB-Y9). Intent lands only on jobs whose kind honours pause; cancel intent is kept. The id follows CancelOperation&#39;s rules. Each call is gated by abstraction.job/acceptance.cancel on resource abstraction.job/acceptance@1 before any record is read, and the intent records the caller&#39;s scope (JOB-A21). An earlier operator@1 provider answers unknown_method.</p>
 <h3><code>PauseOperation</code></h3><p><code>request-response</code> <code>OperatorIntent</code> · idempotent</p><ul>
 <li>Argument 1: <code>string</code> <code>operation_id</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
@@ -134,7 +134,7 @@
 <h3><code>ResumeOperation</code></h3><p><code>request-response</code> <code>OperatorIntent</code> · idempotent</p><ul>
 <li>Argument 1: <code>string</code> <code>operation_id</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
-<p>Wait at most 30000ms for a change ListAccountWork or ListAccountUnits would answer differently, through the job store&#39;s change events and watch.Gate (JOB-N4). Each call is decided by the rule abstraction.job/inventory.read on abstraction.job/acceptance@1 before any record is read, and the decision is rechecked after every read and wake. Provider restart or a foreign caller cursor gives gap. Cancellation ends only this read. An earlier operator@1 provider answers unknown_method.</p>
+<p>Wait at most 30000ms for a change ListAccountWork or ListAccountUnits would answer differently, through the job store&#39;s change events and watch.Gate (JOB-N4). Each call is gated by abstraction.job/inventory.read on resource abstraction.job/acceptance@1 before any record is read, and the decision is rechecked after every read and wake. Provider restart or a foreign caller cursor gives gap. Cancellation ends only this read. An earlier operator@1 provider answers unknown_method.</p>
 <h3><code>ObserveAccountInventory</code></h3><p><code>request-response</code> <code>InventoryObservation</code> · readonly</p><ul>
 <li>Argument 1: <code>string</code> <code>after</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>

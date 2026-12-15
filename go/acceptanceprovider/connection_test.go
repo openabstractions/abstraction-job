@@ -16,11 +16,16 @@ import (
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 )
 
-type dropConnectionReply struct{ listen.Conn }
+// lostReplyClient delivers each call over the connection and then loses the
+// provider's reply, as a caller whose connection broke after the provider
+// answered.
+type lostReplyClient struct{ api.FrameExchanger }
 
-func (d dropConnectionReply) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-func (d dropConnectionReply) SetDeadline(at time.Time) error {
-	return d.Conn.(interface{ SetDeadline(time.Time) error }).SetDeadline(at)
+func (l lostReplyClient) ExchangeFrame(frame []byte) ([]byte, error) {
+	if _, err := l.FrameExchanger.ExchangeFrame(frame); err != nil {
+		return nil, err
+	}
+	return nil, io.ErrClosedPipe
 }
 
 // The listener here is test-owned; the production helper only handles one conn.
@@ -56,14 +61,15 @@ func localExchangeWith(t *testing.T, handle func(context.Context, listen.Conn) e
 	go func() {
 		conn, err := l.Accept()
 		if err == nil {
-			if drop {
-				conn = dropConnectionReply{conn}
-			}
 			err = handle(ctx, conn)
 		}
 		done <- err
 	}()
-	client := api.NewRecoverableAcceptanceClient(listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: MaxFrameBytes})
+	var transport api.FrameExchanger = listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: MaxFrameBytes}
+	if drop {
+		transport = lostReplyClient{transport}
+	}
+	client := api.NewRecoverableAcceptanceClient(transport)
 	invoke(client)
 	select {
 	case err := <-done:
@@ -152,7 +158,7 @@ func TestIdentityBoundConnectionLostReplyAndRestart(t *testing.T) {
 	s := submission(p, "network-key")
 	s.Identity.HistoryEpoch = window.HistoryEpoch
 	serverErr = localExchange(t, p, auth, true, func(client *api.RecoverableAcceptanceClient) { _, clientErr = client.Submit(s) })
-	if clientErr == nil || serverErr == nil || jobs(t, root) != 1 {
+	if clientErr == nil || serverErr != nil || jobs(t, root) != 1 {
 		t.Fatalf("lost reply: %v %v jobs=%d", clientErr, serverErr, jobs(t, root))
 	}
 	p = openTest(t, root)

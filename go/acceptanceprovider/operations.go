@@ -529,7 +529,11 @@ func (p *Provider) loadOperationRecord(id string) (*job.Record, error) {
 	if data == nil {
 		return nil, job.ErrNotFound
 	}
-	return job.Decode(data)
+	r, err := job.Decode(data)
+	if err != nil {
+		return nil, recordFault{err}
+	}
+	return r, nil
 }
 
 // multiSubscription closes several job watches together. Its own Next and

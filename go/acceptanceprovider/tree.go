@@ -263,7 +263,10 @@ func (b *bound) submitSetOnce(set api.JobSet, offerKey string, recheck func() er
 		return setOutcome(api.AcceptanceOutcomeInvalid, "the set's parents or dependencies form a cycle"), nil
 	}
 	// Every existing operation a member names must be this caller's own
-	// [JOB-Y8]. Knowing an id grants nothing.
+	// [JOB-Y8]. Knowing an id grants nothing. No pass retires an operation
+	// between this check and the members' index.
+	p.relationMu.RLock()
+	defer p.relationMu.RUnlock()
 	for i := range plan {
 		refs := slices.Clone(plan[i].after)
 		if plan[i].parent != nil {
@@ -1280,6 +1283,33 @@ func (s treeStore) Claim(id, owner string, ttl time.Duration) (*job.Record, erro
 }
 
 func (s treeStore) WatchChanges() *job.StoreChanges { return s.p.store.WatchChanges() }
+
+// Update tells the provider's ended function when the update ends the
+// operation.
+func (s treeStore) Update(id string, epoch int64, mutate func(*job.Record) error) (*job.Record, error) {
+	r, err := s.Store.Update(id, epoch, mutate)
+	if err == nil && r != nil && r.State.Terminal() {
+		s.p.notifyEnded()
+	}
+	return r, err
+}
+
+// SetOnEnded gives the provider a function told each time its executor
+// ends an operation. It runs on the executor's call and must return at
+// once; nil tells nobody.
+func (p *Provider) SetOnEnded(ended func()) {
+	if ended == nil {
+		p.ended.Store(nil)
+		return
+	}
+	p.ended.Store(&ended)
+}
+
+func (p *Provider) notifyEnded() {
+	if ended := p.ended.Load(); ended != nil {
+		(*ended)()
+	}
+}
 
 // treeWakeup is the signal a new relation sends the tree clock.
 func (p *Provider) treeWakeup() chan struct{} {

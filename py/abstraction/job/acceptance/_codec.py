@@ -277,11 +277,10 @@ RESOURCE_ACTIONS = ["abstraction.job/acceptance.submit", "abstraction.job/accept
 @dataclasses.dataclass(kw_only=True)
 class RequestIdentity:
     """Stable SDK key in an owner-issued history epoch. Scope is authenticated
-    caller plus this service contract, never a caller-provided principal.
-    Persist before send for restart recovery. Attempt is a nonnegative explicit
-    retry number for the same key and epoch; zero is the original request.
-    Attempt N+1 is eligible only after attempt N failed terminally or was sealed
-    (JOB-A7)."""
+    caller plus this service, never a caller-provided subject. Persist before
+    send for restart recovery. Attempt is a nonnegative explicit retry number
+    for the same key and epoch; zero is the original request. Attempt N+1 is
+    eligible only after attempt N failed terminally or was sealed (JOB-A7)."""
 
     key: str = ""
     history_epoch: str = ""
@@ -293,9 +292,9 @@ class Submission:
     """Opaque kind-specific specification bytes, not a second tagged job Record.
     Equality includes kind, exact spec bytes and the set of required guarantees.
     Credentials are supplied at the authorized service boundary. Label is the
-    caller's display text for the operation, 1 to 256 UTF-8 bytes after trimming
-    on one line; an empty label is absent, and an invalid one makes Submit
-    invalid. It is outside equality and fixed at acceptance (JOB-A12)."""
+    caller's display text for the job, 1 to 256 UTF-8 bytes after trimming on
+    one line; an empty label is absent, and an invalid one makes Submit invalid.
+    It is outside equality and fixed at acceptance (JOB-A12)."""
 
     identity: RequestIdentity = dataclasses.field(default_factory=RequestIdentity)
     kind: str = ""
@@ -333,10 +332,10 @@ class Receipt:
 class AcceptanceResult:
     """Accepted requires a receipt; other outcomes forbid one. Definite
     nonacceptance requires authoritative sealed evidence preventing any delayed
-    acceptance of this identity. Absence, timeout, expired history and access
-    denial are insufficient. Unavailable means a required policy decision could
-    not be obtained: no admission effect and no seal were recorded, and the same
-    identity may be presented again (JOB-A9)."""
+    acceptance of this identity. Absence, a passed deadline, expired history and
+    access denial are insufficient. Unavailable means a required policy decision
+    could not be obtained: no admission effect and no seal were recorded, and
+    the same identity may be presented again (JOB-A9)."""
 
     outcome: AcceptanceOutcome | None = None
     receipt: Receipt | None = None
@@ -361,7 +360,7 @@ class HistoryWindow:
 @dataclasses.dataclass(kw_only=True)
 class CancellationResult:
     """Requested acknowledges cancellation intent, not stopped effects. Completion
-    may win the race; observe the existing operation for its terminal result.
+    may win the race; observe the existing job for its terminal result.
     Unavailable records no intent because a required policy decision could not
     be obtained; the request may be repeated."""
 
@@ -370,12 +369,12 @@ class CancellationResult:
 
 @dataclasses.dataclass(kw_only=True)
 class SetMember:
-    """One submission of a set. Parent names the one operation this member is a
-    child of; each entry of after names an operation this member waits for. A
-    reference is an accepted operation id of the same caller scope, or member:N
-    for the set's Nth member, counted from one. On is complete, the default, or
-    terminal: with complete a failed or cancelled dependency fails this member
-    with cause dependency (JOB-Y3)."""
+    """One submission of a set. Parent names the one job this member is a child of;
+    each entry of after names a job this member waits for. A reference is an
+    accepted operation id of the same caller scope, or member:N for the set's
+    Nth member, counted from one. On is complete, the default, or terminal: with
+    complete a failed or cancelled dependency fails this member with cause
+    dependency (JOB-Y3)."""
 
     submission: Submission = dataclasses.field(default_factory=Submission)
     parent: str = ""
@@ -424,10 +423,9 @@ class WorkProgress:
 class WorkFailure:
     """Last-attempt failure. Unknown classification remains unknown; do not infer
     it from message text. Retryable failure can coexist with pending work.
-    Permanent classification means the provider will not try this operation
-    again and its state is failed. Cause is the provider's typed reason when
-    known; empty means unreported, and an unrecognized cause is treated as
-    other."""
+    Permanent classification means the provider will not try this job again and
+    its state is failed. Cause is the provider's typed reason when known; empty
+    means unreported, and an unrecognized cause is treated as other."""
 
     classification: FailureClass | None = None
     message: str = ""
@@ -554,9 +552,9 @@ class WorkTree:
 class InventoryPage:
     """Caller-scoped accepted-operation observations without paths. Only page
     carries snapshots. A noncomplete page always has a next cursor, even when no
-    own operations were scanned. Complete pages have empty next. Refusals carry
-    no snapshots, empty next and complete=false. Directory traversal is a weak
-    live view: concurrent insertions/removals can be omitted or repeated, not a
+    own jobs were scanned. Complete pages have empty next. Refusals carry no
+    snapshots, empty next and complete=false. Directory traversal is a weak live
+    view: concurrent insertions/removals can be omitted or repeated, not a
     stable transaction snapshot. An unchanged tree is fully traversable. Large
     failure diagnostics may be replaced by a bounded generic message."""
 
@@ -580,42 +578,42 @@ class InventoryObservation:
 
 @dataclasses.dataclass(kw_only=True)
 class OperatorCancellation:
-    """Requested acknowledges cancellation intent recorded on the named operation,
+    """Requested acknowledges cancellation intent recorded on the named job,
     whichever scope accepted it; it is not stopped effects. Already_terminal
-    names an operation that ended. Unknown names no operation of this provider.
-    Invalid is a malformed operation id. Forbidden is an evaluated refusal of
-    the caller's rule. Unavailable records no intent because the decision or the
-    store could not be reached (JOB-A13)."""
+    names a job that ended. Unknown names no job of this provider. Invalid is a
+    malformed operation id. Forbidden is an evaluated refusal of the caller's
+    rule. Unavailable records no intent because the decision or the store could
+    not be reached (JOB-A13)."""
 
     outcome: OperatorCancellationOutcome | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
 class OperatorIntent:
-    """Requested acknowledges intent recorded on every operation in reach whose
-    kind honours it, or intent already as asked; it is not stopped or moved
-    effects. Already_terminal: every operation in reach ended. Cancel_requested:
-    an operation in reach carries cancel intent, which is kept, and nothing was
-    recorded. Unsupported: no operation in reach has a kind that honours the
-    intent, and nothing was recorded. Unknown names no operation of this
-    provider. Invalid is a malformed operation id. Forbidden is an evaluated
-    refusal of the caller's rule. Unavailable records nothing because the
-    decision or the store could not be reached (JOB-A21)."""
+    """Requested acknowledges intent recorded on every job in reach whose kind
+    honours it, or intent already as asked; it is not stopped or moved effects.
+    Already_terminal: every job in reach ended. Cancel_requested: an operation
+    in reach carries cancel intent, which is kept, and nothing was recorded.
+    Unsupported: no job in reach has a kind that honours the intent, and nothing
+    was recorded. Unknown names no operation of this provider. Invalid is a
+    malformed operation id. Forbidden is an evaluated refusal of the caller's
+    rule. Unavailable records nothing because the decision or the store could
+    not be reached (JOB-A21)."""
 
     outcome: OperatorIntentOutcome | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
 class WorkUnit:
-    """One unit of accepted work (JOB-Y10): an operation with no parent and no
-    group with its descendants, or the parentless members of one group with
-    theirs. Head is the root's operation id, or the group member with the lowest
-    operation id; CancelOperation on the head cancels the whole unit. Group is
-    true for a unit formed by a group. State, cancellation_requested, label,
-    waiting and failure are the root's; a group unit reads its state from the
-    group record, and its label from the set. Progress rolls up the unit's first
-    operations nodes, depth first, at most 256; complete is false when the unit
-    holds more. A unit names no subject, program, scope or provider path."""
+    """One unit of accepted work (JOB-Y10): a job with no parent and no group with
+    its descendants, or the parentless members of one group with theirs. Head is
+    the root's operation id, or the group member with the lowest operation id;
+    CancelOperation on the head cancels the whole unit. Group is true for a unit
+    formed by a group. State, cancellation_requested, label, waiting and failure
+    are the root's; a group unit reads its state from the group record, and its
+    label from the set. Progress rolls up the unit's first operations nodes,
+    depth first, at most 256; complete is false when the unit holds more. A unit
+    names no subject, program, scope or provider path."""
 
     head: str = ""
     group: bool = False
@@ -7034,8 +7032,7 @@ class RecoverableAcceptanceDispatcher:
 class OperationControl:
     """Observation and result access use the same authenticated caller scope and
     request identity as RecoverableAcceptance despite their separate service
-    wire identity. Existing acceptance methods and wire contract remain
-    unchanged."""
+    name. Existing acceptance methods and service remain unchanged."""
 
     def observe_work(self, identity: RequestIdentity) -> ObservationResult:
         """Observe in the original authenticated acceptance scope. Absent
@@ -7066,26 +7063,25 @@ class OperationControl:
         raise NotImplementedError
 
     def children(self, parent: RequestIdentity, cursor: str) -> InventoryPage:
-        """List the direct children of the caller's own operation, at most 64 per
-        page, ordered by operation id. Empty cursor starts; next is empty on the
-        last page. Children of another scope are never listed (JOB-Y6). An
-        earlier operations@1 provider answers unknown_method."""
+        """List the direct children of the caller's own job, at most 64 per page,
+        ordered by operation id. Empty cursor starts; next is empty on the last
+        page. Children of another scope are never listed (JOB-Y6). An earlier
+        operations@1 provider answers unknown_method."""
         raise NotImplementedError
 
     def tree(self, identity: RequestIdentity) -> WorkTree:
-        """Observe the caller's own operation with its descendants and their
-        rolled-up progress (JOB-Y7). An earlier operations@1 provider answers
+        """Observe the caller's own job with its descendants and their rolled-up
+        progress (JOB-Y7). An earlier operations@1 provider answers
         unknown_method."""
         raise NotImplementedError
 
     def follow_job(self, identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation:
         """FollowWork's form for the job's own state (JOB-N3): wait at most 30000ms
-        for a change of the operation's state, lease owner or error. Progress
-        alone and changes of descendants are no change. Recheck receiving
-        authority after every read and wake. Provider restart gives gap; a
-        foreign scope or identity cursor is forbidden. Cancellation ends only
-        this read. An earlier operations@1 provider's unknown_method reads
-        unsupported."""
+        for a change of the job's state, lease owner or error. Progress alone
+        and changes of descendants are no change. Recheck receiving authority
+        after every read and wake. Provider restart gives gap; a foreign scope
+        or identity cursor is forbidden. Cancellation ends only this read. An
+        earlier operations@1 provider's unknown_method reads unsupported."""
         raise NotImplementedError
 
 
@@ -7548,22 +7544,23 @@ class JobOperator:
     (JOB-A13)."""
 
     def list_account_work(self, cursor: str, limit: int) -> InventoryPage:
-        """List accepted operations of every caller scope of this provider, under
-        the same bounds, cursor, session, replay and gap rules as
+        """List accepted jobs of every caller scope of this provider, under the
+        same bounds, cursor, session, replay and gap rules as
         JobInventory.ListWork. A cursor is bound to the caller and to this
-        account-wide listing. Each call is decided by the rule
-        abstraction.job/inventory.read on abstraction.job/acceptance@1
+        account-wide listing. Each call is gated by
+        abstraction.job/inventory.read on resource abstraction.job/acceptance@1
         (JOB-A13); forbidden and unavailable pages carry no snapshots. Snapshots
         expose no provider paths and no caller scope."""
         raise NotImplementedError
 
     def cancel_operation(self, operation_id: str) -> OperatorCancellation:
-        """Record cancellation intent on the operation with this receipt operation
-        id, whichever scope accepted it. The id is 1..128 bytes of lowercase
-        ASCII letters, digits and '-'. Each call is decided by the rule
-        abstraction.job/acceptance.cancel on abstraction.job/acceptance@1
-        (JOB-A13). The intent records the caller's scope. Observe the operation
-        through its submitter or ListAccountWork for its terminal state."""
+        """Record cancellation intent on the job with this receipt operation id,
+        whichever scope accepted it. The id is 1..128 bytes of lowercase ASCII
+        letters, digits and '-'. Each call is gated by
+        abstraction.job/acceptance.cancel on resource
+        abstraction.job/acceptance@1 (JOB-A13). The intent records the caller's
+        scope. Observe the job through its submitter or ListAccountWork for its
+        terminal state."""
         raise NotImplementedError
 
     def list_account_units(self, cursor: str, limit: int) -> WorkUnitPage:
@@ -7574,7 +7571,7 @@ class JobOperator:
         ListAccountWork, and theirs never continue it. Each call reads at most
         256 records, counting every node of every unit it reports; a page ends
         at a unit boundary, and its first unit is always reported. Each call is
-        decided by the rule abstraction.job/inventory.read on
+        gated by abstraction.job/inventory.read on resource
         abstraction.job/acceptance@1 before any record is read (JOB-Y10). An
         earlier operator@1 provider answers unknown_method."""
         raise NotImplementedError
@@ -7584,19 +7581,19 @@ class JobOperator:
         rules: its nodes depth first, at most 256, with the unit's rolled-up
         progress. In a group unit the members are depth 0, in operation id
         order, each followed by its descendants. A malformed id is invalid; an
-        id the provider does not hold is unknown. Each call is decided by the
-        rule abstraction.job/inventory.read on abstraction.job/acceptance@1
+        id the provider does not hold is unknown. Each call is gated by
+        abstraction.job/inventory.read on resource abstraction.job/acceptance@1
         before any record is read, so a refused caller learns nothing about the
         id (JOB-Y10). An earlier operator@1 provider answers unknown_method."""
         raise NotImplementedError
 
     def pause_operation(self, operation_id: str) -> OperatorIntent:
-        """Record pause intent on the operation with this id and on what
-        CancelOperation reaches from it inside its unit: its unfinished
-        descendants, and for a group member the group's unfinished members
-        (JOB-Y9). Intent lands only on operations whose kind honours pause;
-        cancel intent is kept. The id follows CancelOperation's rules. Each call
-        is decided by the rule abstraction.job/acceptance.cancel on
+        """Record pause intent on the job with this id and on what CancelOperation
+        reaches from it inside its unit: its unfinished descendants, and for a
+        group member the group's unfinished members (JOB-Y9). Intent lands only
+        on jobs whose kind honours pause; cancel intent is kept. The id follows
+        CancelOperation's rules. Each call is gated by
+        abstraction.job/acceptance.cancel on resource
         abstraction.job/acceptance@1 before any record is read, and the intent
         records the caller's scope (JOB-A21). An earlier operator@1 provider
         answers unknown_method."""
@@ -7611,10 +7608,10 @@ class JobOperator:
     def observe_account_inventory(self, after: str, wait_ms: int) -> InventoryObservation:
         """Wait at most 30000ms for a change ListAccountWork or ListAccountUnits
         would answer differently, through the job store's change events and
-        watch.Gate (JOB-N4). Each call is decided by the rule
-        abstraction.job/inventory.read on abstraction.job/acceptance@1 before
-        any record is read, and the decision is rechecked after every read and
-        wake. Provider restart or a foreign caller cursor gives gap.
+        watch.Gate (JOB-N4). Each call is gated by
+        abstraction.job/inventory.read on resource abstraction.job/acceptance@1
+        before any record is read, and the decision is rechecked after every
+        read and wake. Provider restart or a foreign caller cursor gives gap.
         Cancellation ends only this read. An earlier operator@1 provider answers
         unknown_method."""
         raise NotImplementedError

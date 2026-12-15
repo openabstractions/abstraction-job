@@ -10,15 +10,20 @@ import (
 	"strings"
 	"time"
 
+	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	job "github.com/openabstractions/abstraction-job/go"
 )
 
 // TmpRemoval reports one removed service-owned name, relative to this provider.
 // Other hard-link names and caller destinations are never collection targets.
+// Bytes is the size the removed file had; a retired journal reports zero.
+// Journal marks the retirement of a finished operation's journal and record.
 type TmpRemoval struct {
 	OperationID string
 	Name        string
+	Bytes       int64
+	Journal     bool
 }
 
 type tmpFile struct {
@@ -33,6 +38,14 @@ type tmpCollectionCandidate struct {
 	// mark. A name LinkResult made before the mark existed shows as another
 	// link, and the pass records the mark for it.
 	unmarked string
+	// retire is set for a finished operation whose retention has passed:
+	// its journal and record go once none of its files remains.
+	retire bool
+	// result and partial are the operation's service-allocated names.
+	result, partial string
+	// needs names the operations this one's journal refers to, its parent
+	// and its dependencies, which keep their own journals and records.
+	needs []string
 }
 
 // tmpCandidate reads retained admission and terminal state, never directory
@@ -50,6 +63,12 @@ func (p *Provider) tmpCandidate(id string, now time.Time, maxRetention time.Dura
 	if err != nil {
 		return candidate, err
 	}
+	// Every journal names the operations its work needs, in any phase and
+	// state: a live dependent or child keeps what it waits on.
+	if j.Parent != "" {
+		candidate.needs = append(candidate.needs, j.Parent)
+	}
+	candidate.needs = append(candidate.needs, j.After...)
 	if j.Phase != "published" || j.Origin != "" || j.Receipt == nil || j.Receipt.OperationID != id {
 		return candidate, nil
 	}
@@ -78,28 +97,69 @@ func (p *Provider) tmpCandidate(id string, now time.Time, maxRetention time.Dura
 		return candidate, err
 	}
 	candidate.journal = j
-	// Only a result LinkResult once gave another name is collected: its
-	// caller received it. A result never linked, such as a finished member of
-	// an open group or one a caller has yet to fetch, stays.
-	if record.State == job.StateComplete && j.ResultLinked && !j.ResultLost && !partialsOnly {
-		retention := p.resultRetention()
-		if retention <= 0 || retention > int64((1<<63-1)/time.Millisecond) {
-			return candidate, errors.New("acceptance: result retention unavailable")
+	candidate.result, candidate.partial = result, partial
+	// Only a result LinkResult once gave another name is collected, past
+	// its retention and once no other name is left (resultInUse). A result
+	// never linked stays: the model catalogue and the download archive
+	// queue name it by path, and its caller may read it by identity.
+	if record.State == job.StateComplete && !j.ResultLost && !partialsOnly && p.view(record).State == job.StateComplete {
+		due, err := p.retentionPassed(record, now, maxRetention)
+		if err != nil {
+			return candidate, err
 		}
-		if !now.Before(record.UpdatedAt.Add(time.Duration(retention) * time.Millisecond).Add(maxRetention)) {
+		switch {
+		case due && j.ResultLinked:
 			candidate.files = append(candidate.files, tmpFile{name: result, result: true})
+		case !j.ResultLinked:
+			candidate.unmarked = result
 		}
-	}
-	// A finished member of an open group reads as running and is never
-	// marked here.
-	if record.State == job.StateComplete && !j.ResultLinked && !j.ResultLost && !partialsOnly && p.view(record).State == job.StateComplete {
-		candidate.unmarked = result
 	}
 	if (record.State == job.StateFailed || record.State == job.StateCancelled) && !now.Before(record.UpdatedAt.Add(maxRetention)) {
 		candidate.files = append(candidate.files, tmpFile{name: partial})
 	}
+	if !partialsOnly && p.view(record).State.Terminal() && j.Parent == "" && len(j.After) == 0 && j.Group == "" && j.Set == "" && !j.OfferDownload && len(candidate.needs) == 0 {
+		due, err := p.retentionPassed(record, now, maxRetention)
+		if err != nil {
+			return candidate, err
+		}
+		candidate.retire = due
+	}
 	return candidate, nil
 }
+
+// retentionPassed reports whether a finished operation's result retention
+// and the temporary grace have both passed since it ended.
+func (p *Provider) retentionPassed(record *job.Record, now time.Time, grace time.Duration) (bool, error) {
+	retention := p.resultRetention()
+	if retention <= 0 || retention > int64((1<<63-1)/time.Millisecond) {
+		return false, errors.New("acceptance: result retention unavailable")
+	}
+	return !now.Before(record.UpdatedAt.Add(time.Duration(retention) * time.Millisecond).Add(grace)), nil
+}
+
+// SetResultHeld gives the provider a function asked, before a linked
+// result is collected, whether another owner still holds the file at its
+// absolute path. A held result stays, and so do its journal and record.
+// It runs under the collection lock and must not call the provider; nil
+// holds nothing.
+func (p *Provider) SetResultHeld(held func(path string) bool) {
+	if held == nil {
+		p.held.Store(nil)
+		return
+	}
+	p.held.Store(&held)
+}
+
+// resultHeld asks the held function about the result name under the root.
+func (p *Provider) resultHeld(name string) bool {
+	held := p.held.Load()
+	return held != nil && (*held)(filepath.Join(p.root, name))
+}
+
+// resultInUse reports whether a linked result still has another name, such
+// as a staged model file. It decides only for a result LinkResult gave a
+// name; a count that cannot be read never reaches here and keeps the result.
+func resultInUse(links int) bool { return links > 1 }
 
 // CollectTmp performs one explicitly requested pass. It schedules no work.
 // The host supplies a freshly resolved positive temporary grace on every call.
@@ -134,6 +194,11 @@ func (p *Provider) collectTmp(ctx context.Context, now time.Time, maxRetention t
 	sort.Strings(ids)
 	var removed []TmpRemoval
 	var problems []error
+	var retiring []string
+	needed := map[string]bool{}
+	// Work admitted after this reading may name an operation the pass
+	// retires; retirement then waits for a later pass.
+	relations := p.relations.Load()
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return removed, errors.Join(append(problems, err)...)
@@ -147,26 +212,36 @@ func (p *Provider) collectTmp(ctx context.Context, now time.Time, maxRetention t
 			// once its other name is gone and its time has passed. A count
 			// that cannot be read, or a mark that cannot be written, leaves
 			// the result unmarked and kept, and is no problem of the pass.
-			if links, observeErr := p.tmpLinks(ctx, candidate.unmarked); observeErr == nil && links > 1 {
+			if links, observeErr := p.tmpLinks(ctx, candidate.unmarked); observeErr == nil && resultInUse(links) {
 				//unchecked: an unwritten mark keeps the result, which a later pass marks again
 				_ = p.recordResultLinked(candidate.journal.Scope, candidate.journal.Identity)
 			}
 		}
 		if err == nil {
 			for _, file := range candidate.files {
+				// A result another OA owner holds, such as the model
+				// catalogue's plain file, stays whatever its link count.
+				if file.result && p.resultHeld(file.name) {
+					continue
+				}
 				var changed bool
-				changed, err = p.removeTmp(ctx, file.name)
+				var size int64
+				changed, size, err = p.removeTmp(ctx, file.name)
 				// A delivered result's other name is its ordinary state; a
 				// partial with another name stays and is reported.
 				if file.result && errors.Is(err, errTmpAliased) {
 					err = nil
+					if !candidate.journal.ResultLinked {
+						//unchecked: an unwritten mark keeps the result, which a later pass marks again
+						_ = p.recordResultLinked(candidate.journal.Scope, candidate.journal.Identity)
+					}
 					continue
 				}
 				if err != nil {
 					break
 				}
 				if changed {
-					removed = append(removed, TmpRemoval{OperationID: id, Name: file.name})
+					removed = append(removed, TmpRemoval{OperationID: id, Name: file.name, Bytes: size})
 				}
 				if file.result {
 					err = p.recordResultLost(candidate.journal.Scope, candidate.journal.Identity)
@@ -178,10 +253,107 @@ func (p *Provider) collectTmp(ctx context.Context, now time.Time, maxRetention t
 		}
 		p.resultMu.Unlock()
 		if err != nil {
+			// An operation the pass could not read may need any other; none
+			// is retired on this pass.
+			needed[""] = true
 			problems = append(problems, fmt.Errorf("acceptance: collect %s: %w", id, err))
+			continue
+		}
+		for _, need := range candidate.needs {
+			needed[need] = true
+		}
+		if candidate.retire {
+			retiring = append(retiring, id)
+		}
+	}
+	if needed[""] || len(retiring) == 0 {
+		return removed, errors.Join(problems...)
+	}
+	if err := p.crashPoint("before-retirement"); err != nil {
+		return removed, errors.Join(append(problems, err)...)
+	}
+	// Admission that names existing work holds relationMu for reading from
+	// its check to its index, so no new dependent appears while work is
+	// retired.
+	p.relationMu.Lock()
+	defer p.relationMu.Unlock()
+	if p.relations.Load() != relations {
+		return removed, errors.Join(problems...)
+	}
+	for _, id := range retiring {
+		if err := ctx.Err(); err != nil {
+			return removed, errors.Join(append(problems, err)...)
+		}
+		if needed[id] {
+			continue
+		}
+		p.resultMu.Lock()
+		retired, err := p.retireOperation(ctx, id, now, maxRetention)
+		p.resultMu.Unlock()
+		if err != nil {
+			problems = append(problems, fmt.Errorf("acceptance: retire %s: %w", id, err))
+		}
+		if retired {
+			removed = append(removed, TmpRemoval{OperationID: id, Journal: true})
 		}
 	}
 	return removed, errors.Join(problems...)
+}
+
+// retireOperation removes a finished operation's journal and then its
+// record, once its retention has passed and none of its files remains, so
+// a later start reads only live work. It decides again under the removal
+// lock. The journal goes first: a record left by an interrupted retirement
+// is finished work no journal names, which a start skips.
+func (p *Provider) retireOperation(ctx context.Context, id string, now time.Time, grace time.Duration) (bool, error) {
+	candidate, err := p.tmpCandidate(id, now, grace, false)
+	if err != nil || !candidate.retire {
+		return false, err
+	}
+	for _, name := range []string{candidate.result, candidate.partial} {
+		links, err := p.tmpLinks(ctx, name)
+		if err != nil || links != 0 {
+			return false, err
+		}
+	}
+	p.subjectsMu.RLock()
+	association, found := p.subjects[id]
+	p.subjectsMu.RUnlock()
+	if !found {
+		return false, nil
+	}
+	path := association.journalPath
+	var gone *journal
+	err = cas.ChangeLimit(path, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
+		j, err := p.decodeJournal(cur)
+		if err != nil {
+			return nil, err
+		}
+		if j.Phase != "published" || j.Receipt == nil || j.Receipt.OperationID != id {
+			return nil, errors.New("acceptance: journal changed during retirement")
+		}
+		gone = j
+		return nil, cas.Delete
+	})
+	if err != nil {
+		return false, err
+	}
+	p.unindexJournal(path, gone)
+	record := filepath.Join(p.store.Root(), "jobs", id+".json")
+	err = cas.ChangeLimit(record, maxOperationRecordBytes, func(cur []byte) ([]byte, error) {
+		if cur == nil {
+			return nil, nil
+		}
+		r, err := job.Decode(cur)
+		if err != nil {
+			return nil, err
+		}
+		if !r.State.Terminal() {
+			return nil, errors.New("acceptance: record unfinished during retirement")
+		}
+		return nil, cas.Delete
+	})
+	return true, err
 }
 
 // tmpLinkCount is the native file-identity observation, with an inert seam for
@@ -192,21 +364,25 @@ var tmpLinkCount = func(id fileid.FileID) int { return id.Links() }
 // result the pass keeps it without a problem and records no loss.
 var errTmpAliased = errors.New("temporary allocation has another name")
 
-func (p *Provider) removeTmp(ctx context.Context, name string) (bool, error) {
+func (p *Provider) removeTmp(ctx context.Context, name string) (bool, int64, error) {
 	area, links, err := p.observeTmp(ctx, name)
 	if err != nil || area == nil {
-		return false, err
+		return false, 0, err
 	}
 	defer area.Close()
 	// Another name, such as a staged model file, keeps the file. That is
 	// the ordinary state of a delivered result.
-	if links > 1 {
-		return false, errTmpAliased
+	if resultInUse(links) {
+		return false, 0, errTmpAliased
+	}
+	var size int64
+	if info, err := area.Lstat(name); err == nil {
+		size = info.Size()
 	}
 	if err := area.Remove(name); err != nil {
-		return false, err
+		return false, 0, err
 	}
-	return true, nil
+	return true, size, nil
 }
 
 // tmpLinks reports how many names an owned allocation has, zero when it is

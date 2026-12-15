@@ -11,7 +11,7 @@ Binds: `acceptance.thrift`
 
 `acceptance.thrift` defines `abstraction.job/acceptance@1`, which accepts a
 job under the caller's idempotency key and reconciles or cancels it;
-`abstraction.job/operations@1`, which observes a job and reads its result;
+`abstraction.job/operations@1`, which observes a job and reads its output;
 `abstraction.job/inventory@1`, which lists the calling subject's own jobs;
 and `abstraction.job/operator@1`, which lists and cancels every subject's
 jobs under a rights decision made per call. `job.thrift` defines the job
@@ -93,7 +93,7 @@ receipt validation remains required at the receiving boundary.
 independently of the deprecated job store and its tagged record. A job store
 implementation acquires none of these guarantees by compiling generated
 code. These rules state what a provider implements; a provider's own test
-results are the evidence that it ships them.
+outputs are the evidence that it ships them.
 
 **[JOB-A1] The idempotency key precedes transmission.** The client MUST
 obtain an owner-issued history epoch, create a stable idempotency key, and
@@ -333,7 +333,7 @@ cancellation intent on any job by its receipt job id under the rule
 `abstraction.job/acceptance.cancel`. Both rules name the resource
 `abstraction.job/acceptance@1`. The provider MUST ask its configured
 decision on every call and MUST NOT cache a permit. With no configured
-decision every operator call MUST be `forbidden`. A decision that cannot be
+decision every operator call MUST be `forbidden`. A rights check that cannot be
 obtained is `unavailable` and reads or changes nothing (JOB-A9). A cursor
 from `ListAccountWork` MUST NOT continue a List enumeration, and the
 reverse. An operator snapshot MUST carry no subject, program or provider
@@ -392,7 +392,7 @@ reported today except `card`:
 | `backoff` | abstraction-download DL-R60 | `backoff:retry:<unix seconds>` | the next try after a failure |
 | `card` | abstraction-resource RES-L8 | `card:held_by:another-app`; `card:held_by:<program>` | the program holding the card releases it; a provider reads the caller's word from `leases@1.ObservePending` to relay it into `waiting` |
 | `queue`, `queued` | abstraction-inference INF-G6 | `queue:<n>`; `queued` | the engine starts the job |
-| `model` | abstraction-inference INF-G6 | `model:loading` | the engine reports measured generation progress |
+| `model` | abstraction-inference INF-G6 | `model:loading` | the engine reports measured progress |
 | `host` | abstraction-inference INF-G9, INF-G10 | `host:busy`, `host:unavailable`, `host:unbound`, `host:replaced:replanned`, `host:gone:replanned` | the job's server takes it |
 | `activating` | abstraction-inference INF-A5 | `activating:<name>` | the on-demand provider has started |
 | `upstream` | abstraction-inference INF-G7 | `upstream:uncertain`, `upstream:unavailable` | the provider answers |
@@ -820,7 +820,7 @@ states both (D89). The epoch MUST rise by one on every acquisition, and
 every write except intent MUST present the epoch it holds. A process
 suspended past its own expiry wakes up still believing it owns the job; its
 writes carry a stale epoch, and the store MUST refuse them. Without the
-epoch, two owners work the same job and both believe the result is correct.
+epoch, two owners work the same job and both believe the output is correct.
 The ancestors of each part are in `HISTORY.md`, keyed JOB-L1.
 
 **[JOB-L5] A write after the lease lapsed is refused.** The store MUST
@@ -1009,19 +1009,13 @@ lid or power button as it always did.
 A queued job holds nothing. A delegated job holds nothing here: the NAS's
 fetch is the NAS's power.
 
-`PlatformGPU` is the hold for GPU work, and it also requires the display:
-`PowerRequestDisplayRequired` beside `PowerRequestSystemRequired` on
-Windows, `caffeinate -di` on macOS, the same inhibitor on Linux. On a Modern
-Standby machine the display turning off is the standby entry, and a
-system-required request alone did not hold it off: the owner's machine
-entered standby on its display timeout under one at 00:57:24 on 2026-10-02,
-and a display-required one held it out through every GPU run of that day
-(`research/live-runs/2026-10-02.md`). The runtime keeps it only for the wake
-lease (resource CONTRACT.md RES-A1), which GPU work alone takes, so the
-display stays on only while a GPU job runs. Every other hold is `Platform`'s.
-Each request type a hold sets is cleared at its release, which
-`TestTheGPUHoldRequiresTheDisplayAndOnlyWhileHeld` holds against a stand-in
-for the platform's power request API.
+Every hold is `Platform`'s, GPU work's included: the system-required
+request (`PowerRequestSystemRequired` on Windows, `caffeinate -i` on macOS,
+`systemd-inhibit --what=idle:sleep` on Linux). The display follows the
+person's settings (resource CONTRACT.md RES-A1, RES-G5). Each request a hold
+sets is cleared at its release, which
+`TestTheWakeHoldAsksOnlyForTheSystemRequest` holds against a stand-in for
+the platform's power request API.
 
 ### Who may hold is a service's decision, and this is where it is enforced
 
@@ -1695,7 +1689,7 @@ external id that Stripe and Salesforce mean by the phrase. When `delegation`
 is set, a reader MUST treat `progress` as a cache of what the external
 system last reported. Delegation is the architecture every hop uses.
 
-`transferred` means the work is finished and proven and the result has not
+`transferred` means the work is finished and proven and the output has not
 been delivered. BITS has the same two-phase shape for the same reason, and
 will not hand over a file until you call `Complete()`. Collapsing the two
 states leaves no way to express *"the service finished this while ComfyUI
@@ -1719,7 +1713,7 @@ lists no children; a query finds them. Held by: `TestTreeRelationsRoundTripAndOl
 
 **[JOB-Y2] A set is admitted whole.** `SubmitSet` admits every member or
 none. Each member is decided as `Submit` of its own kind, keeps its own
-request identity and receipt, and is observed, cancelled and read as any
+idempotency key and receipt, and is observed, cancelled and read as any
 other job. A provider MUST write the set's write-ahead journal before any
 member journal and MUST complete every member from it after a crash. A
 replay of the same members with the same arguments and relations returns the
@@ -1732,7 +1726,7 @@ A member names another member as `member:N`, counted from one. Held by:
 `abstraction.job/after@1` carries `{"after": [ids], "on": "complete"}`, and
 `on` is `complete` (the default, then omitted) or `terminal`. It is critical:
 a reader that does not know it MUST refuse the record. The provider MUST
-neither offer nor let anyone claim a job whose dependencies have not ended
+neither offer nor let anyone acquire a job whose dependencies have not ended
 as `on` requires, and observation reports it waiting `dependency`. With
 `complete`, a failed or cancelled dependency fails the job with cause
 `dependency`. Cycles and unknown ids are refused at submit. Held by:
@@ -1745,7 +1739,7 @@ at most 64 dependencies, and `Tree` returns at most 256 nodes.
 `abstraction.job/group@1` carries `{"id": "<group id>"}` and is critical on
 every member. A member stages its output: a download proves its bytes into
 the provider's store and publishes nothing. Until its group commits, a
-complete member reads `running`, waiting `group:staged`, and its result reads
+complete member reads `running`, waiting `group:staged`, and its output reads
 `not_ready`. The group record moves `open` to `committing` once every
 member is complete, runs each member's idempotent publish and records it,
 then moves to `committed`; recovery re-drives `committing` to the end. A
@@ -1833,8 +1827,8 @@ descendants. A malformed id is `invalid`; an id the provider does not hold is
 
 The rule `abstraction.job/inventory.read` on `abstraction.job/acceptance@1`
 decides both methods on every call, before any record is read, with no
-cached permit (JOB-A13). With no configured decision both are `forbidden`,
-and a decision that cannot be obtained is `unavailable`; a refused
+cached permit (JOB-A13). With no configured rights check both are `forbidden`,
+and a rights check that cannot be obtained is `unavailable`; a refused
 `ReadAccountUnit` answers alike for a held and an absent id. Held by:
 `TestListAccountUnitsFoldsGroupsAndChildren`,
 `TestReadAccountUnitReturnsGroupMembersAtDepthZero`,
@@ -1852,7 +1846,7 @@ journal and the group record, under the storage feature
 `abstraction.job/set-labels@1`. It is outside JOB-Y2 replay equality: a
 replay with another label returns the original receipts and keeps the stored
 label. A set without a group drops its label with one log line. The label is
-never a rights resource, a decision never receives it, and logs name the
+never a rights resource, a rights check never receives it, and logs name the
 group id. Held by: `TestSetLabelIsOutsideReplayEquality`.
 
 ## Outcomes
@@ -1867,7 +1861,7 @@ The acceptance services answer with an outcome word on every call:
 | Submit, Reconcile | `key_conflict` | The key was accepted with different arguments (JOB-A2, JOB-A7). |
 | Submit, Reconcile | `forbidden` | An evaluated authorization refusal, the executor's rights refusal at admission among them (JOB-A16). |
 | Submit, SubmitWithExtensions, Reconcile | `invalid` | Invalid input, an ineligible attempt (JOB-A7), a bad label (JOB-A12), extensions outside their bounds (JOB-A20) or an executor's other refusal (JOB-A16). |
-| Submit, Reconcile | `unavailable` | A policy decision could not be obtained; nothing recorded (JOB-A9). |
+| Submit, Reconcile | `unavailable` | A policy check could not be obtained; nothing recorded (JOB-A9). |
 | Cancel | `requested` | Cancellation intent recorded; effects may still finish (JOB-A6). |
 | Cancel | `already_terminal`, `unknown`, `forbidden`, `unsupported` | Distinct refusals (JOB-A6). |
 | Cancel | `unavailable` | No intent recorded (JOB-A9). |
