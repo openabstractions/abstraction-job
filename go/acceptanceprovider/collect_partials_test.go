@@ -3,6 +3,7 @@ package acceptanceprovider
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-job/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -149,7 +150,7 @@ func TestCollectEndedPartialsKeepsDirectoriesLinksAndAliases(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := collectionFixture(t, job.StateCancelled)
 			partial := f.p.store.WorkPath(f.receipt.OperationID)
-			outside := filepath.Join(t.TempDir(), "caller-file")
+			outside := filepath.Join(personfolders.TempDir(t), "caller-file")
 			if err := os.WriteFile(outside, []byte("caller fixture"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +170,7 @@ func TestCollectEndedPartialsKeepsDirectoriesLinksAndAliases(t *testing.T) {
 					t.Skip("symlink fixture unavailable", err)
 				}
 			case "hard-link":
-				if err := os.Link(partial, filepath.Join(t.TempDir(), "alias")); err != nil {
+				if err := os.Link(partial, filepath.Join(personfolders.TempDir(t), "alias")); err != nil {
 					t.Skip("hard-link fixture unavailable", err)
 				}
 			case "unknown-link-count":

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-job/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,7 +152,7 @@ func TestCollectTmpLegacyOriginPreservesCanonicalLookingResult(t *testing.T) {
 // no loss recorded, while that name exists, and goes once it is removed.
 func TestCollectTmpLinkResultAliasHoldsUntilRemoved(t *testing.T) {
 	f := unlinkedCollectionFixture(t, job.StateComplete)
-	alias := filepath.Join(t.TempDir(), "provider-model")
+	alias := filepath.Join(personfolders.TempDir(t), "provider-model")
 	if linked := f.link(t, f.local, alias); linked.Outcome != api.LinkOutcomeLinked {
 		t.Fatal(linked)
 	}
@@ -208,13 +209,13 @@ func TestCollectTmpKeepsOpenGroupMemberResult(t *testing.T) {
 	if s := observe(t, f.p, f.local.Scope, done); s.State != api.WorkStateRunning {
 		t.Fatalf("an open group's member is visible: %+v", s)
 	}
-	linked, err := f.p.BindOperationsBinding(f.local).LinkResult(done.Identity, filepath.Join(t.TempDir(), "member"))
+	linked, err := f.p.BindOperationsBinding(f.local).LinkResult(done.Identity, filepath.Join(personfolders.TempDir(t), "member"))
 	if err != nil || linked.Outcome != api.LinkOutcomeNotReady {
 		t.Fatal(linked, err)
 	}
 	// Even a name made beside the provider gives an open group's member no
 	// mark, so the result stays after that name is gone.
-	alias := filepath.Join(t.TempDir(), "member-alias")
+	alias := filepath.Join(personfolders.TempDir(t), "member-alias")
 	if err := os.Link(result, alias); err != nil {
 		t.Skip("hard-link fixture unavailable", err)
 	}
@@ -235,7 +236,7 @@ func TestCollectTmpKeepsOpenGroupMemberResult(t *testing.T) {
 // and a later pass frees it once the name is gone.
 func TestCollectTmpMarksResultLinkedBeforeTheMark(t *testing.T) {
 	f := unlinkedCollectionFixture(t, job.StateComplete)
-	alias := filepath.Join(t.TempDir(), "staged-before-the-mark")
+	alias := filepath.Join(personfolders.TempDir(t), "staged-before-the-mark")
 	if err := os.Link(f.result, alias); err != nil {
 		t.Skip("hard-link fixture unavailable", err)
 	}
@@ -273,7 +274,7 @@ func TestCollectTmpUnreadableUnmarkedResultIsKept(t *testing.T) {
 // A refused link leaves no mark, and its result stays.
 func TestCollectTmpRefusedLinkLeavesResult(t *testing.T) {
 	f := unlinkedCollectionFixture(t, job.StateComplete)
-	taken := filepath.Join(t.TempDir(), "provider-model")
+	taken := filepath.Join(personfolders.TempDir(t), "provider-model")
 	if err := os.WriteFile(taken, []byte("caller file"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +362,7 @@ func TestCollectTmpKeepsDirectoriesAndLinkedNames(t *testing.T) {
 	for _, mode := range []string{"directory", "leaf-symlink", "parent-symlink"} {
 		t.Run(mode, func(t *testing.T) {
 			f := collectionFixture(t, job.StateComplete)
-			outside := filepath.Join(t.TempDir(), f.receipt.OperationID)
+			outside := filepath.Join(personfolders.TempDir(t), f.receipt.OperationID)
 			if err := os.WriteFile(outside, []byte("caller fixture"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -497,7 +498,7 @@ func TestCollectTmpWaitsForLinkResultAndRechecksAlias(t *testing.T) {
 		return original(source, parent, leaf)
 	}
 	defer func() { linkFile = original }()
-	destination := filepath.Join(t.TempDir(), "provider-model")
+	destination := filepath.Join(personfolders.TempDir(t), "provider-model")
 	linked := make(chan api.ResultLink, 1)
 	go func() {
 		answer, _ := f.p.BindOperationsBinding(f.local).LinkResult(f.id, destination)

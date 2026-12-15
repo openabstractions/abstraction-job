@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"github.com/openabstractions/abstraction-job/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ func requestJournals(t *testing.T, p *Provider) int {
 // of their files under new keys and operation IDs.
 func TestRetentionStartReadsOnlyLiveWorkAfterAThousandFinished(t *testing.T) {
 	const finished = 1000
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	executor := collectingExecutor{linkExecutor{testExecutor: testExecutor{profile: "result-v1"}, root: root}}
 	first, err := OpenWithExecutor(root, "logical-owner", executor)
 	if err != nil {
@@ -162,7 +163,7 @@ func fileExists(path string) bool {
 // A finished operation that live work still waits on keeps its journal and
 // record past its retention, and the dependent stays waiting.
 func TestRetentionKeepsFinishedWorkALiveDependentNeeds(t *testing.T) {
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	executor := collectingExecutor{linkExecutor{testExecutor: testExecutor{profile: "result-v1"}, root: root}}
 	p, err := OpenWithExecutor(root, "logical-owner", executor)
 	if err != nil {
@@ -198,7 +199,7 @@ func TestRetentionKeepsLinkedResultPastRetention(t *testing.T) {
 	if err := os.Remove(f.p.store.WorkPath(f.receipt.OperationID)); err != nil {
 		t.Fatal(err)
 	}
-	model := filepath.Join(t.TempDir(), "model.gguf")
+	model := filepath.Join(personfolders.TempDir(t), "model.gguf")
 	if linked := f.link(t, f.local, model); linked.Outcome != api.LinkOutcomeLinked {
 		t.Fatal(linked)
 	}
@@ -239,7 +240,7 @@ func TestRetentionKeepsResultAnotherOwnerHolds(t *testing.T) {
 	if err := os.Remove(f.p.store.WorkPath(f.receipt.OperationID)); err != nil {
 		t.Fatal(err)
 	}
-	model := filepath.Join(t.TempDir(), "model.gguf")
+	model := filepath.Join(personfolders.TempDir(t), "model.gguf")
 	if linked := f.link(t, f.local, model); linked.Outcome != api.LinkOutcomeLinked {
 		t.Fatal(linked)
 	}
@@ -269,7 +270,7 @@ func TestRetentionKeepsResultAnotherOwnerHolds(t *testing.T) {
 // retire keeps that work's journal and record, and the dependent does not
 // fail.
 func TestRetentionWaitsForWorkAdmittedDuringThePass(t *testing.T) {
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	executor := collectingExecutor{linkExecutor{testExecutor: testExecutor{profile: "result-v1"}, root: root}}
 	p, err := OpenWithExecutor(root, "logical-owner", executor)
 	if err != nil {
