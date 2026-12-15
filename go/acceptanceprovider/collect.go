@@ -178,6 +178,62 @@ func (p *Provider) CollectEndedPartials(ctx context.Context, now time.Time, minA
 	return p.collectTmp(ctx, now, minAge, true)
 }
 
+// DiscardEndedPartial removes one failed or cancelled operation's partial
+// file at once, so the person can get the disk space back without waiting
+// for the retention grace. It never removes a result, another operation's
+// file, a running operation's partial, or a partial whose bytes have another
+// name. An absent partial removes nothing.
+func (p *Provider) DiscardEndedPartial(ctx context.Context, operationID string) ([]TmpRemoval, error) {
+	if operationID == "" || strings.ContainsAny(operationID, `/\`) {
+		return nil, errors.New("acceptance: operation id required")
+	}
+	if _, ok := p.executor.(TmpNamer); !ok {
+		return nil, nil
+	}
+	p.subjectsMu.RLock()
+	association, found := p.subjects[operationID]
+	p.subjectsMu.RUnlock()
+	if !found {
+		return nil, errors.New("acceptance: operation not found")
+	}
+	p.resultMu.Lock()
+	defer p.resultMu.Unlock()
+	j, err := p.indexedJournal(operationID, association)
+	if err != nil {
+		return nil, err
+	}
+	if j.Phase != "published" || j.Origin != "" || j.Receipt == nil || j.Receipt.OperationID != operationID {
+		return nil, errors.New("acceptance: operation has no published record")
+	}
+	record, err := p.loadOperationRecord(operationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateOperationRecord(j, record); err != nil {
+		return nil, err
+	}
+	if record.State != job.StateFailed && record.State != job.StateCancelled {
+		return nil, errors.New("acceptance: only an ended failed or cancelled download can be discarded")
+	}
+	namer := p.executor.(TmpNamer)
+	_, partial, err := namer.OperationTmpNames(record)
+	if err != nil {
+		return nil, err
+	}
+	changed, size, err := p.removeTmp(ctx, partial)
+	if errors.Is(err, errTmpAliased) {
+		// The bytes have another name, so they are in use; keep them.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return nil, nil
+	}
+	return []TmpRemoval{{OperationID: operationID, Name: partial, Bytes: size}}, nil
+}
+
 func (p *Provider) collectTmp(ctx context.Context, now time.Time, maxRetention time.Duration, partialsOnly bool) ([]TmpRemoval, error) {
 	if maxRetention <= 0 || now.IsZero() {
 		return nil, errors.New("acceptance: positive temporary retention and clock required")

@@ -16,6 +16,9 @@ import (
 
 const partialAge = 24 * time.Hour
 
+// longPastRetention is an age at which every retention has ended.
+const longPastRetention = 1000 * partialAge
+
 func collectPartials(t *testing.T, f *linkFixture, age time.Duration) ([]TmpRemoval, error) {
 	t.Helper()
 	return f.p.CollectEndedPartials(context.Background(), collectionTime.Add(age), partialAge)
@@ -195,4 +198,75 @@ func TestCollectEndedPartialsRefusesInvalidAge(t *testing.T) {
 		}
 	}
 	requireKept(t, f.p.store.WorkPath(f.receipt.OperationID))
+}
+
+// A person discarding an ended download gets its partial bytes back at once,
+// without waiting for the retention grace. Only the cancelled or failed
+// operation's own partial goes; a result is never touched, and a partial
+// whose bytes have another name stays.
+func TestDiscardEndedPartialFreesCancelledBytesNowAndKeepsSecondNames(t *testing.T) {
+	for _, state := range []job.State{job.StateFailed, job.StateCancelled} {
+		t.Run(string(state), func(t *testing.T) {
+			f := collectionFixture(t, state)
+			editCollectionRecord(t, f, func(r *job.Record) { r.UpdatedAt = job.At(time.Now()) })
+			partial := f.p.store.WorkPath(f.receipt.OperationID)
+			removed, err := f.p.DiscardEndedPartial(context.Background(), f.receipt.OperationID)
+			if err != nil || len(removed) != 1 || removed[0].Name != "work/"+f.receipt.OperationID {
+				t.Fatalf("discard ended partial: %v %v", removed, err)
+			}
+			if _, err := os.Lstat(partial); !os.IsNotExist(err) {
+				t.Fatalf("partial still present: %v", err)
+			}
+			requireKept(t, f.result)
+			if f.p.resultLost(f.local.Scope, f.id) {
+				t.Fatal("discard recorded a result loss")
+			}
+			if removed, err := f.p.DiscardEndedPartial(context.Background(), f.receipt.OperationID); err != nil || len(removed) != 0 {
+				t.Fatalf("repeated discard: %v %v", removed, err)
+			}
+		})
+	}
+	t.Run("running kept", func(t *testing.T) {
+		f := collectionFixture(t, job.StateRunning)
+		partial := f.p.store.WorkPath(f.receipt.OperationID)
+		if removed, err := f.p.DiscardEndedPartial(context.Background(), f.receipt.OperationID); err == nil || len(removed) != 0 {
+			t.Fatalf("running work discarded: %v %v", removed, err)
+		}
+		requireKept(t, partial)
+	})
+	t.Run("result with a second name survives", func(t *testing.T) {
+		f := collectionFixture(t, job.StateComplete)
+		alias := filepath.Join(personfolders.TempDir(t), "model-file-in-use")
+		if err := os.Link(f.result, alias); err != nil {
+			t.Skip("hard-link fixture unavailable", err)
+		}
+		for _, name := range []string{f.result, alias} {
+			if removed, err := f.p.DiscardEndedPartial(context.Background(), f.receipt.OperationID); err == nil && len(removed) != 0 {
+				t.Fatalf("complete result discarded: %v %v", removed, err)
+			}
+			requireKept(t, name)
+		}
+		if f.p.resultLost(f.local.Scope, f.id) {
+			t.Fatal("result with a second name was recorded lost")
+		}
+		// The full retention pass keeps it too while the other name exists.
+		if removed, err := f.p.CollectTmp(context.Background(), time.Now().Add(longPastRetention), time.Nanosecond); err != nil || len(removed) != 0 {
+			t.Fatalf("retention pass collected a second name: %v %v", removed, err)
+		}
+		requireKept(t, f.result)
+		requireKept(t, alias)
+	})
+	t.Run("aliased partial kept", func(t *testing.T) {
+		f := collectionFixture(t, job.StateCancelled)
+		partial := f.p.store.WorkPath(f.receipt.OperationID)
+		alias := filepath.Join(personfolders.TempDir(t), "partial-other-name")
+		if err := os.Link(partial, alias); err != nil {
+			t.Skip("hard-link fixture unavailable", err)
+		}
+		if removed, err := f.p.DiscardEndedPartial(context.Background(), f.receipt.OperationID); err != nil || len(removed) != 0 {
+			t.Fatalf("aliased partial removed: %v %v", removed, err)
+		}
+		requireKept(t, partial)
+		requireKept(t, alias)
+	})
 }
