@@ -812,6 +812,9 @@ type bound struct {
 	binding  Binding
 	// ctx is the serving call's context; nil outside one.
 	ctx func() context.Context
+	// memberExtensions are runtime-written extensions per set member, kept
+	// past the kind's submit declaration; nil for every caller's set.
+	memberExtensions []map[string]json.RawMessage
 }
 
 // callContext is the serving call's context, which ends at the caller's

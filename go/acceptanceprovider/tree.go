@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -221,6 +222,14 @@ func (b *bound) submitSetOnce(set api.JobSet, offerKey string, recheck func() er
 			return setOutcome(api.AcceptanceOutcomeInvalid, fmt.Sprintf("member %d: invalid submission extensions", i+1)), nil
 		}
 		plan[i].label = p.label(s, m.Extensions)
+		if i < len(b.memberExtensions) && len(b.memberExtensions[i]) > 0 {
+			kept := maps.Clone(plan[i].label.extensions)
+			if kept == nil {
+				kept = map[string]json.RawMessage{}
+			}
+			maps.Copy(kept, b.memberExtensions[i])
+			plan[i].label.extensions = kept
+		}
 		s.Label = ""
 		plan[i].submission = s
 		requests[i] = setRequest{Parent: m.Parent, After: slices.Clone(m.After)}

@@ -114,7 +114,9 @@ func (p *Provider) tmpCandidate(id string, now time.Time, maxRetention time.Dura
 			candidate.unmarked = result
 		}
 	}
-	if (record.State == job.StateFailed || record.State == job.StateCancelled) && !now.Before(record.UpdatedAt.Add(maxRetention)) {
+	keeper, keeps := p.executor.(PartialKeeper)
+	keeps = keeps && keeper.KeepsPartial(record)
+	if (record.State == job.StateFailed || record.State == job.StateCancelled) && !keeps && !now.Before(record.UpdatedAt.Add(maxRetention)) {
 		candidate.files = append(candidate.files, tmpFile{name: partial})
 	}
 	if !partialsOnly && p.view(record).State.Terminal() && j.Parent == "" && len(j.After) == 0 && j.Group == "" && j.Set == "" && !j.OfferDownload && len(candidate.needs) == 0 {
