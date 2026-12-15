@@ -107,11 +107,11 @@ func (b *bound) rerunRefused(path string, j *journal, s api.Submission) (*journa
 		return json.Marshal(current)
 	})
 	if err != nil {
-		unknown := outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable")
+		unknown := outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("rerun", err))
 		return j, &unknown
 	}
 	if err := p.indexJournal(path, next); err != nil {
-		unknown := outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable")
+		unknown := outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("reindex", err))
 		return j, &unknown
 	}
 	return next, nil

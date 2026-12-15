@@ -426,3 +426,26 @@ func TestGuaranteeRefusalOldEpochAndCancellation(t *testing.T) {
 		t.Fatal("request falsely marked work stopped")
 	}
 }
+
+// A submission that finds its journal unreadable reports why, beside the
+// unknown outcome.
+func TestUnavailableRecoveryEvidenceReportsItsCause(t *testing.T) {
+	root := t.TempDir()
+	p := openTest(t, root)
+	var reports []string
+	p.SetErrorReporter(func(err error) { reports = append(reports, err.Error()) })
+	s := submission(p, "key")
+	accept(t, p.Bind("alice"), s)
+	if err := os.WriteFile(p.requestPath("alice", s.Identity), []byte(`{`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := outcomeOf(t)(p.Bind("alice").Submit(s)); got != "unknown" {
+		t.Fatal(got)
+	}
+	for _, r := range reports {
+		if strings.HasPrefix(r, "acceptance: owner recovery evidence unavailable at ") {
+			return
+		}
+	}
+	t.Fatalf("reports %q name no cause", reports)
+}

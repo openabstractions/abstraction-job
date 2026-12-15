@@ -2517,13 +2517,15 @@ class Refusal(ValueError):
 
 
 class _Reader:
-    __slots__ = ("buf", "pos", "depth", "limit")
+    __slots__ = ("buf", "pos", "depth", "proven", "proven_end", "limit")
 
     def __init__(self, buf):
         self.buf = buf
         self.pos = 0
         self.depth = 0
         self.limit = _DEPTH_LIMIT
+        self.proven = 0
+        self.proven_end = 0
 
     def refuse(self, word):
         return Refusal(word, self.pos)
@@ -8095,7 +8097,6 @@ def _encode_request_identity_at(v, depth):
     _check_request_identity(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_request_identity(out, v, depth)
-    _decode_request_identity_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8130,7 +8131,6 @@ def _encode_submission_at(v, depth):
     _check_submission(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_submission(out, v, depth)
-    _decode_submission_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8165,7 +8165,6 @@ def _encode_submission_with_extensions_at(v, depth):
     _check_submission_with_extensions(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_submission_with_extensions(out, v, depth)
-    _decode_submission_with_extensions_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8200,7 +8199,6 @@ def _encode_receipt_at(v, depth):
     _check_receipt(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_receipt(out, v, depth)
-    _decode_receipt_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8235,7 +8233,6 @@ def _encode_acceptance_result_at(v, depth):
     _check_acceptance_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_acceptance_result(out, v, depth)
-    _decode_acceptance_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8270,7 +8267,6 @@ def _encode_history_window_at(v, depth):
     _check_history_window(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_history_window(out, v, depth)
-    _decode_history_window_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8305,7 +8301,6 @@ def _encode_cancellation_result_at(v, depth):
     _check_cancellation_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_cancellation_result(out, v, depth)
-    _decode_cancellation_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8340,7 +8335,6 @@ def _encode_set_member_at(v, depth):
     _check_set_member(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_set_member(out, v, depth)
-    _decode_set_member_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8375,7 +8369,6 @@ def _encode_job_set_at(v, depth):
     _check_job_set(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_job_set(out, v, depth)
-    _decode_job_set_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8410,7 +8403,6 @@ def _encode_set_acceptance_at(v, depth):
     _check_set_acceptance(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_set_acceptance(out, v, depth)
-    _decode_set_acceptance_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8445,7 +8437,6 @@ def _encode_work_progress_at(v, depth):
     _check_work_progress(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_work_progress(out, v, depth)
-    _decode_work_progress_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8480,7 +8471,6 @@ def _encode_work_failure_at(v, depth):
     _check_work_failure(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_work_failure(out, v, depth)
-    _decode_work_failure_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8515,7 +8505,6 @@ def _encode_operation_snapshot_at(v, depth):
     _check_operation_snapshot(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_operation_snapshot(out, v, depth)
-    _decode_operation_snapshot_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8550,7 +8539,6 @@ def _encode_observation_result_at(v, depth):
     _check_observation_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_observation_result(out, v, depth)
-    _decode_observation_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8585,7 +8573,6 @@ def _encode_result_chunk_at(v, depth):
     _check_result_chunk(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_result_chunk(out, v, depth)
-    _decode_result_chunk_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8620,7 +8607,6 @@ def _encode_result_read_at(v, depth):
     _check_result_read(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_result_read(out, v, depth)
-    _decode_result_read_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8655,7 +8641,6 @@ def _encode_result_link_at(v, depth):
     _check_result_link(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_result_link(out, v, depth)
-    _decode_result_link_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8690,7 +8675,6 @@ def _encode_work_observation_at(v, depth):
     _check_work_observation(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_work_observation(out, v, depth)
-    _decode_work_observation_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8725,7 +8709,6 @@ def _encode_tree_node_at(v, depth):
     _check_tree_node(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_tree_node(out, v, depth)
-    _decode_tree_node_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8760,7 +8743,6 @@ def _encode_work_tree_at(v, depth):
     _check_work_tree(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_work_tree(out, v, depth)
-    _decode_work_tree_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8795,7 +8777,6 @@ def _encode_inventory_page_at(v, depth):
     _check_inventory_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_inventory_page(out, v, depth)
-    _decode_inventory_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8830,7 +8811,6 @@ def _encode_inventory_observation_at(v, depth):
     _check_inventory_observation(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_inventory_observation(out, v, depth)
-    _decode_inventory_observation_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8865,7 +8845,6 @@ def _encode_operator_cancellation_at(v, depth):
     _check_operator_cancellation(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_operator_cancellation(out, v, depth)
-    _decode_operator_cancellation_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8900,7 +8879,6 @@ def _encode_operator_intent_at(v, depth):
     _check_operator_intent(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_operator_intent(out, v, depth)
-    _decode_operator_intent_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8935,7 +8913,6 @@ def _encode_work_unit_at(v, depth):
     _check_work_unit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_work_unit(out, v, depth)
-    _decode_work_unit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -8970,7 +8947,6 @@ def _encode_work_unit_page_at(v, depth):
     _check_work_unit_page(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_work_unit_page(out, v, depth)
-    _decode_work_unit_page_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 

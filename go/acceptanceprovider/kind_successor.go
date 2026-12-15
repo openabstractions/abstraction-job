@@ -219,3 +219,40 @@ func (v *KindView) Label(op string) string {
 	}
 	return j.Label
 }
+
+// SubmitSuccessor submits op's accepted arguments again for the provider's
+// own runtime, as Successor does for a person's click: one new operation in
+// op's owner scope, under the subject that owned op, after the owner's rule
+// decides again. A member of a set is submitted as a set of one. It answers
+// the new operation's id; a repeated call answers the same operation.
+func (p *Provider) SubmitSuccessor(ctx context.Context, op string, extra map[string]json.RawMessage) (string, api.AcceptanceOutcome, error) {
+	v := &KindView{bound: &bound{provider: p, ctx: func() context.Context { return ctx }}}
+	one, err := v.Successor(op, extra)
+	if err == nil {
+		if one.Outcome != api.AcceptanceOutcomeAccepted || one.Receipt == nil {
+			return "", one.Outcome, nil
+		}
+		return one.Receipt.OperationID, one.Outcome, nil
+	}
+	if !errors.Is(err, ErrNoSuccessor) {
+		return "", api.AcceptanceOutcomeUnavailable, err
+	}
+	set, err := v.SuccessorSet([]string{op}, []map[string]json.RawMessage{extra})
+	if err != nil {
+		return "", api.AcceptanceOutcomeUnavailable, err
+	}
+	if set.Outcome != api.AcceptanceOutcomeAccepted || len(set.Receipts) == 0 {
+		return "", set.Outcome, nil
+	}
+	return set.Receipts[0].OperationID, set.Outcome, nil
+}
+
+// OperationProgram names the program of the subject that owns op, as the
+// provider authenticated it at acceptance; false when op has none.
+func (p *Provider) OperationProgram(op string) (string, bool) {
+	subject, found, err := p.executionSubjectForOperation(op, "")
+	if err != nil || !found || subject == nil || subject.Program == "" {
+		return "", false
+	}
+	return subject.Program, true
+}

@@ -214,7 +214,7 @@ func HandleConnectionWithBindingPolicy(ctx context.Context, conn listen.Conn, pr
 		}
 		return granted
 	}
-	reply, err := provider.dispatchFrameBindingContext(func() context.Context { return callCtx }, call.Frame, binding, permit, policy != nil, func() string { return refusalReason })
+	reply, err := provider.dispatchFrameBindingContext(func() context.Context { return listen.DispatchContext(callCtx, call) }, call.Frame, binding, permit, policy != nil, func() string { return refusalReason })
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func (provider *Provider) dispatchFrameBindingContext(ctx func() context.Context
 	if kind := provider.kindService(operator, permit, decided); kind != nil {
 		services = append(services, kind)
 	}
-	return api.ServeEndpoint(frame, "openabstractions", "", services...)
+	return api.ServeEndpointContext(ctx(), frame, "openabstractions", "", services...)
 }
 
 type methodAcceptance struct {

@@ -349,6 +349,13 @@ var errResultLostNotRecorded = errors.New("acceptance: lost result not recorded"
 // nil drops them.
 func (p *Provider) SetErrorReporter(report func(error)) { p.report = report }
 
+// evidenceUnavailable reports why the owner's recovery evidence could not be
+// read at site and answers the detail text the caller sees.
+func (p *Provider) evidenceUnavailable(site string, err error) string {
+	p.reportError(fmt.Errorf("acceptance: owner recovery evidence unavailable at %s: %w", site, err))
+	return "owner recovery evidence unavailable"
+}
+
 func (p *Provider) reportError(err error) {
 	if err != nil && p.report != nil {
 		p.report(err)
@@ -1341,7 +1348,7 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 		return outcome(api.AcceptanceOutcomeUnknown, "request journal is set aside for repair"), nil
 	}
 	if err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("snapshot", err)), nil
 	}
 	selected := *b
 	selected.scope = snapshot.scope
@@ -1355,7 +1362,7 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 		return api.AcceptanceResult{}, errOwnershipChanged
 	}
 	if err := regularFile(path); err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("journal", err)), nil
 	}
 	var eligibility api.AcceptanceResult
 	if id.Attempt > 0 {
@@ -1477,13 +1484,13 @@ func (b *bound) resolveOnce(id api.RequestIdentity, s *api.Submission, label sto
 		return eligibility, nil
 	}
 	if err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("reservation", err)), nil
 	}
 	if j.Scope != b.scope || j.Identity != id {
 		return outcome(api.AcceptanceOutcomeUnknown, "owner evidence mismatch"), nil
 	}
 	if err := p.indexJournal(path, j); err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("index", err)), nil
 	}
 	// A rights refusal is no result of the work: the same request submitted
 	// again is decided again and, when it is now permitted, runs again under
@@ -1522,7 +1529,7 @@ func (b *bound) checkAdmission(id api.RequestIdentity, s api.Submission) (api.Ac
 	p := b.provider
 	before, err := b.ownershipSnapshot(id)
 	if err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), true
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("before", err)), true
 	}
 	if before.journals[p.requestPath(before.scope, id)] != nil {
 		return api.AcceptanceResult{}, false
@@ -1536,7 +1543,7 @@ func (b *bound) checkAdmission(id api.RequestIdentity, s api.Submission) (api.Ac
 		return outcome(api.AcceptanceOutcomeKeyConflict, "conflicting retained ownership occurrences"), true
 	}
 	if err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), true
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("after", err)), true
 	}
 	if after.journals[p.requestPath(after.scope, id)] != nil {
 		return api.AcceptanceResult{}, false
@@ -1555,7 +1562,7 @@ func (b *bound) checkAdmission(id api.RequestIdentity, s api.Submission) (api.Ac
 		return api.AcceptanceResult{}, false
 	}
 	if err != nil {
-		return outcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), true
+		return outcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("recheck", err)), true
 	}
 	return refused, true
 }

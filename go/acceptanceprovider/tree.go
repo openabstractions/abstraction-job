@@ -298,7 +298,7 @@ func (b *bound) submitSetOnce(set api.JobSet, offerKey string, recheck func() er
 			return setOutcome(api.AcceptanceOutcomeKeyConflict, "conflicting retained ownership occurrences"), nil
 		}
 		if err != nil {
-			return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+			return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("members", err)), nil
 		}
 		plan[i].snapshot = snapshot
 		plan[i].path = p.requestPath(snapshot.scope, plan[i].submission.Identity)
@@ -327,7 +327,7 @@ func (b *bound) submitSetOnce(set api.JobSet, offerKey string, recheck func() er
 		return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
 	}
 	if raw, err := readSet(setPath); err != nil {
-		return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("setjournal", err)), nil
 	} else if raw != nil {
 		return b.replaySet(setPath, raw, plan, requests, set.Group)
 	}
@@ -427,7 +427,7 @@ func (b *bound) submitSetOnce(set api.JobSet, offerKey string, recheck func() er
 		j.OfferDownload = offerKey != ""
 		raw, err := json.Marshal(j)
 		if err != nil {
-			return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+			return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("setread", err)), nil
 		}
 		if _, err := p.decodeJournal(raw); err != nil {
 			return setOutcome(api.AcceptanceOutcomeInvalid, fmt.Sprintf("member %d: %v", i+1, err)), nil
@@ -437,10 +437,10 @@ func (b *bound) submitSetOnce(set api.JobSet, offerKey string, recheck func() er
 	}
 	encoded, err := json.Marshal(sj)
 	if err != nil {
-		return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("setchange", err)), nil
 	}
 	if err := os.MkdirAll(p.setsDir(), 0700); err != nil {
-		return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+		return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("setplan", err)), nil
 	}
 	lock := p.lockAdmission
 	if recheck != nil {
@@ -507,7 +507,7 @@ func (b *bound) checkExisting(op string, parent bool) (api.AcceptanceOutcome, st
 	}
 	j, err := p.indexedJournal(op, record)
 	if err != nil {
-		return api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"
+		return api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("setdir", err)
 	}
 	if !b.ownsJournal(j) {
 		return api.AcceptanceOutcomeForbidden, notOwn
@@ -737,7 +737,7 @@ func (b *bound) replaySet(setPath string, raw []byte, plan []plannedMember, requ
 	for i, e := range sj.Members {
 		j, err := p.decodeJournal(e.Journal)
 		if err != nil {
-			return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+			return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("existing", err)), nil
 		}
 		s := plan[i].submission
 		v := ReconcileEvidence(plan[i].snapshot.scope, p.config.Owner, s.Identity, &s, Evidence{CallerScope: j.Scope, Identity: j.Identity, Arguments: j.Arguments, Receipt: j.Receipt, HistoryAvailable: true})
@@ -838,10 +838,10 @@ func (b *bound) finishSet(setPath string, sj *setJournal) (api.SetAcceptance, er
 		path := filepath.Join(p.requests(), e.Name)
 		j, err := p.decodeJournal(e.Journal)
 		if err != nil {
-			return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+			return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("replay", err)), nil
 		}
 		if err := p.indexJournal(path, j); err != nil {
-			return setOutcome(api.AcceptanceOutcomeUnknown, "owner recovery evidence unavailable"), nil
+			return setOutcome(api.AcceptanceOutcomeUnknown, p.evidenceUnavailable("finish", err)), nil
 		}
 		if err := p.materialize(path); err != nil {
 			return setOutcome(api.AcceptanceOutcomeUnknown, "accepted operation recovery unavailable"), nil
