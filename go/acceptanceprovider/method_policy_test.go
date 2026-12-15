@@ -33,7 +33,7 @@ func methodExchange(t *testing.T, p *Provider, policy MethodPolicy, invoke func(
 		t.Fatal(err)
 	}
 	defer l.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	if len(cancelAfterPolicy) > 0 && cancelAfterPolicy[0] {
 		original := policy
@@ -51,11 +51,16 @@ func methodExchange(t *testing.T, p *Provider, policy MethodPolicy, invoke func(
 		}
 		done <- err
 	}()
-	invoke(listen.FrameClient{Endpoint: endpoint, Timeout: time.Second, MaxFrame: MaxFrameBytes})
+	// The call's limit is the test's own remaining time.
+	limit := time.Duration(0)
+	if deadline, ok := t.Deadline(); ok {
+		limit = time.Until(deadline)
+	}
+	invoke(listen.FrameClient{Endpoint: endpoint, Timeout: limit, MaxFrame: MaxFrameBytes})
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(4 * time.Second):
+	case <-t.Context().Done():
 		t.Fatal("connection did not finish")
 		return context.DeadlineExceeded
 	}

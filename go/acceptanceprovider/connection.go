@@ -185,13 +185,14 @@ func HandleConnectionWithBindingPolicy(ctx context.Context, conn listen.Conn, pr
 	if err := call.Recheck(); err != nil {
 		return err
 	}
+	// Handlers and the method policy run until the caller's timeout_ms or its
+	// close, and a caller past either reads no reply.
+	callCtx, done := api.CallContext(call.WaitContext(), call.Frame)
+	defer done()
 	refusalReason := ""
 	permit := func(service, method, kind string) access {
 		refusalReason = ""
-		methodCtx := ctx
-		if LongPollMethod(service, method) {
-			methodCtx = call.WaitContext()
-		}
+		methodCtx := callCtx
 		if binding.Scope == "" || methodCtx.Err() != nil {
 			return accessDenied
 		}
@@ -213,10 +214,6 @@ func HandleConnectionWithBindingPolicy(ctx context.Context, conn listen.Conn, pr
 		}
 		return granted
 	}
-	// Handlers run until the caller's timeout_ms or its close, and a caller
-	// past either reads no reply.
-	callCtx, done := api.CallContext(call.WaitContext(), call.Frame)
-	defer done()
 	reply, err := provider.dispatchFrameBindingContext(func() context.Context { return callCtx }, call.Frame, binding, permit, policy != nil, func() string { return refusalReason })
 	if err != nil {
 		return err

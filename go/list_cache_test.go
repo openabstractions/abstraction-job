@@ -186,10 +186,12 @@ func TestActiveJobWatchReadsOnlyTheChangedRecordBody(t *testing.T) {
 	if !seen {
 		t.Fatal("the active watcher kept the old cancellation intent")
 	}
+	// Close returns after the watcher's last list, so the explicit List
+	// below runs alone and its reads count too.
+	_ = sub.Close()
 	if _, err := s.List(); err != nil {
 		t.Fatal(err)
 	}
-	_ = sub.Close()
 	if changedReads.Load() == 0 || unchangedReads.Load() != 0 {
 		t.Fatalf("read %d changed and %d unchanged bodies; unchanged files need only metadata", changedReads.Load(), unchangedReads.Load())
 	}
