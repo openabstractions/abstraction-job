@@ -1,6 +1,7 @@
 package acceptanceprovider
 
 import (
+	"os"
 	"syscall"
 	"testing"
 )
@@ -27,5 +28,10 @@ func holdJournalUnreadable(t *testing.T, path string) (release func()) {
 		}
 	}
 	t.Cleanup(release)
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		release()
+		t.Skip("this process opens a file past a handle that shares nothing")
+	}
 	return release
 }
