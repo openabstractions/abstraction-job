@@ -95,7 +95,10 @@ type Hold struct {
 }
 
 // KeepAwake takes the platform's idle-sleep inhibitor for the lease r carries.
-// A record whose lease is not live holds nothing.
+// A record whose lease is not live holds nothing. OA's own programs hold the
+// machine awake through the resource service's awake lease
+// (abstraction-resource/go/wake) with KeepAwakeVia; KeepAwake stays for
+// callers outside OA.
 func KeepAwake(s Store, r *Record) *Hold { return KeepAwakeVia(Platform, s, r) }
 
 // KeepAwakeVia asks by before it holds. A refusal holds nothing and Why says

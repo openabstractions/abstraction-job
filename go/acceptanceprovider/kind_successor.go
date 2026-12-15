@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	cas "github.com/openabstractions/abstraction-cas/go"
+	identity "github.com/openabstractions/abstraction-identity"
 	"maps"
 
 	job "github.com/openabstractions/abstraction-job/go"
@@ -175,6 +176,24 @@ func (v *KindView) WithContext(ctx context.Context) *KindView {
 	c := *v
 	c.bound = &b
 	return &c
+}
+
+// Peer is the bound peer of the call, nil outside a local binding.
+func (v *KindView) Peer() *identity.Peer {
+	if v == nil || v.bound == nil {
+		return nil
+	}
+	return v.bound.binding.Peer
+}
+
+// Context is the serving call's context: it ends at the caller's deadline
+// or close.
+func (v *KindView) Context() context.Context {
+	b := &bound{}
+	if v != nil && v.bound != nil {
+		b = v.bound
+	}
+	return b.callContext()
 }
 
 // Caller is the subject this connection authenticated, nil when none.
